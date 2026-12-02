@@ -1,20 +1,22 @@
-module.exports = {
-  parser: '@typescript-eslint/parser',
-  parserOptions: {
-    project: './tsconfig.json',
-    tsconfigRootDir: __dirname,
-    sourceType: 'module',
-  },
+export default {
+  root: true,
   env: {
     node: true,
-    es2022: true,
+    es2022: true
   },
+  parser: "@typescript-eslint/parser",
+  parserOptions: {
+    ecmaVersion: 2022,
+    sourceType: "module"
+  },
+  plugins: ["@typescript-eslint"],
   extends: [
-    'airbnb-base',
-    'plugin:@typescript-eslint/recommended',
+    "eslint:recommended",
+    "plugin:@typescript-eslint/recommended"
   ],
-  plugins: ['@typescript-eslint'],
-  rules: {
-    // Place custom rule overrides here
-  },
+  ignorePatterns: [
+    "dist/",
+    "node_modules/",
+    "coverage/"
+  ]
 };
