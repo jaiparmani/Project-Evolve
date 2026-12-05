@@ -383,6 +383,8 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
       }
     }
     transition(ctx.id, "FEATURE_PLANNED", { milestones: getMilestones(ctx.feature.id).map((m) => m.title) });
+    // A plan costs a slow LLM call; back it up now so a redeploy mid-run doesn't lose it.
+    void import("../db/persist.js").then(({ scheduleBackup }) => scheduleBackup(5_000, "after planning a feature", { urgent: true })).catch(() => {});
   }
   ctx.feature = getFeature(ctx.feature.id)!;
 
