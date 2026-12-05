@@ -145,6 +145,23 @@ export function scheduleBackup(delayMs = 15_000, reason = "after idea changes"):
   backupTimer.unref?.();
 }
 
+/**
+ * Express middleware: after any successful change through the API (mode,
+ * scheduler, budget, ideas…) schedule a backup, so a restart or redeploy
+ * does not restore the old value. Backups stay coalesced and are skipped
+ * when the DB is unchanged, so this costs little bandwidth.
+ */
+export function backupAfterChanges(
+  req: { method: string },
+  res: { statusCode: number; on(event: "finish", cb: () => void): unknown },
+  next: () => void,
+): void {
+  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+    res.on("finish", () => { if (res.statusCode < 400) scheduleBackup(15_000, "after settings change"); });
+  }
+  next();
+}
+
 export function backupStatus() {
   return {
     pending: pendingReason,

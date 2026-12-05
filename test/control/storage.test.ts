@@ -99,3 +99,24 @@ test("a failed upload stays pending and is not retried in a tight loop", async (
   await P.backupDb("retry");
   assert.equal(uploads.length, 1);
 });
+
+test("a successful API change (e.g. the mode) is queued for backup; reads and refused changes are not", async () => {
+  await P.backupDb("clear pending");
+  const fakeRes = (statusCode: number) => {
+    let cb: () => void = () => {};
+    return { statusCode, on: (_e: "finish", f: () => void) => { cb = f; }, finish: () => cb() };
+  };
+  for (const [method, status] of [["GET", 200], ["PUT", 401], ["POST", 400]] as const) {
+    const res = fakeRes(status);
+    P.backupAfterChanges({ method }, res, () => {});
+    res.finish();
+    assert.equal(P.backupStatus().pending, null, `${method} ${status} must not queue a backup`);
+  }
+  const res = fakeRes(200);
+  let nextCalled = false;
+  P.backupAfterChanges({ method: "PUT" }, res, () => { nextCalled = true; });
+  assert.ok(nextCalled);
+  res.finish();
+  assert.equal(P.backupStatus().pending, "after settings change");
+  await P.backupDb("flush");
+});

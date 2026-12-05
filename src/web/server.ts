@@ -5,6 +5,7 @@ import { config } from "../core/config.js";
 import { childLogger } from "../core/logger.js";
 import { apiRouter } from "../api/routes.js";
 import { requireAdminForMutations } from "./auth.js";
+import { backupAfterChanges } from "../db/persist.js";
 import { resolve } from "path";
 import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
@@ -24,7 +25,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use("/api", requireAdminForMutations, apiRouter);
+app.use("/api", requireAdminForMutations, backupAfterChanges, apiRouter);
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
