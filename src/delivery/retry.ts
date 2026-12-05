@@ -95,6 +95,21 @@ export function correctable(code: string, message: string): ClassifiedFailure {
  */
 export function rootCause(output: string, max = 12): string {
   const lines = output.split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  // node --test (TAP): keep each failing test with its diagnostic block, so the
+  // engineer sees actual vs expected and where it failed, not just "expected: 200".
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*not ok \d+/.test(lines[i])) continue;
+    const block = [lines[i].trim()];
+    for (let j = i + 1; j < lines.length && block.length < 16; j++) {
+      const l = lines[j];
+      if (/^\s*(not )?ok \d+|^\s*\.\.\.$|^#/.test(l)) break;
+      if (/^\s*(---|duration_ms:|type: 'test')/.test(l) || /node:internal|node_modules/.test(l)) continue;
+      block.push(l);
+    }
+    blocks.push(block.join("\n"));
+  }
+  if (blocks.length) return blocks.join("\n").slice(0, 3000);
   const hits = lines.filter((l) => /error TS\d+|SyntaxError|ReferenceError|TypeError|AssertionError|Cannot find module|not ok \d+|✖|FAIL|Error:|expected|failed/i.test(l));
   return (hits.length ? hits : lines.slice(-max)).slice(0, max).join("\n").slice(0, 2000);
 }

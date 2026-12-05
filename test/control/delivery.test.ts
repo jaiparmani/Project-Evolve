@@ -475,3 +475,37 @@ test("pre-existing type errors don't block a change; new ones do", () => {
   assert.match(worse.failure!.message, /moveCard/);
   assert.doesNotMatch(worse.failure!.message, /TS7016/, "only the new error is reported to the engineer");
 });
+
+test("rootCause keeps actual vs expected and the location of a failing node test", async () => {
+  const { rootCause } = await import("../../src/delivery/retry.ts");
+  const tap = [
+    "TAP version 13",
+    "# Subtest: POST /api/kanban accepts new card",
+    "not ok 2 - POST /api/kanban accepts new card",
+    "  ---",
+    "  duration_ms: 12.3",
+    "  type: 'test'",
+    "  location: '/app/test/kanbanApi.test.mjs:30:1'",
+    "  failureType: 'testCodeFailure'",
+    "  error: |-",
+    "    Expected values to be strictly equal:",
+    "    404 !== 200",
+    "  code: 'ERR_ASSERTION'",
+    "  name: 'AssertionError'",
+    "  expected: 200",
+    "  actual: 404",
+    "  operator: 'strictEqual'",
+    "  stack: |-",
+    "    TestContext.<anonymous> (file:///app/test/kanbanApi.test.mjs:34:12)",
+    "    at node:internal/test_runner/test:935:25",
+    "  ...",
+    "ok 3 - GET /api/kanban returns the board",
+    "# fail 1",
+  ].join("\n");
+  const cause = rootCause(tap);
+  for (const want of ["not ok 2 - POST /api/kanban", "actual: 404", "expected: 200", "kanbanApi.test.mjs:30", "404 !== 200"]) {
+    assert.ok(cause.includes(want), `missing ${want} in:\n${cause}`);
+  }
+  assert.ok(!cause.includes("node:internal") && !cause.includes("ok 3"), cause);
+  assert.equal(rootCause(cause), cause, "condensing twice changes nothing");
+});
