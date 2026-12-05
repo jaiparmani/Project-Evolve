@@ -2,7 +2,7 @@ import { db, schema } from "../db/index.js";
 import { and, eq, desc, sql } from "drizzle-orm";
 import { observe } from "../agents/observer.js";
 import { strategize } from "../agents/strategist.js";
-import { plan } from "../agents/architect.js";
+import { plan, planFromContract, type ImplementationPlan } from "../agents/architect.js";
 import { build } from "../agents/builder.js";
 import { evaluate, runChecks, type Checks, type EvaluationResult } from "../agents/critic.js";
 import { getGitManager } from "../git/manager.js";
@@ -11,6 +11,8 @@ import { config } from "../core/config.js";
 import { childLogger } from "../core/logger.js";
 import { runInIteration, rethrowIfLLMStop, isLLMStop, isGlobalLLMStop, iterationUsage, remainingIterationCalls } from "../llm/budget.js";
 import { nanoid } from "nanoid";
+import { enterStep, endStep, skipStep } from "../core/steps.js";
+import { parseAnalysis, isBriefComplete, contractGaps, contractFrom, type IdeaAnalysis } from "../core/idea-queue.js";
 import { readdirSync, readFileSync, statSync } from "fs";
 import { resolve, relative } from "path";
 
@@ -32,7 +34,10 @@ type CyclePhase =
 
 export interface CycleResult {
   cycleId: string;
-  status: "completed" | "failed" | "rejected";
+  /** no_work: nothing eligible to build and no refill allowed; no cycle row is created. */
+  status: "completed" | "failed" | "rejected" | "no_work";
+  /** The backlog item this cycle worked on (queue pick or strategist refill). */
+  ideaId?: string;
   improvement?: string;
   commitSha?: string;
   pushStatus?: string;
@@ -60,8 +65,24 @@ class CycleCancelled extends Error {
 /** Cycles the timeout gave up on; they stop at their next phase change. */
 const cancelledCycles = new Set<string>();
 
+/** State-machine step recorded for each phase (iteration_steps). */
+const STEP_FOR_PHASE: Partial<Record<CyclePhase, string>> = {
+  observing: "collecting",
+  strategizing: "selecting",
+  planning: "planning",
+  building: "implementing",
+  evaluating: "verifying",
+  committing: "integrating",
+  deploying: "deploying",
+  learning: "recording",
+};
+
 async function updatePhase(cycleId: string, phase: CyclePhase, extra?: Record<string, unknown>) {
   if (cancelledCycles.has(cycleId) && phase !== "failed") throw new CycleCancelled("Cycle was cancelled after timing out");
+  const step = STEP_FOR_PHASE[phase];
+  if (step) enterStep(cycleId, step);
+  else if (phase === "completed") endStep(cycleId, "succeeded");
+  else if (phase === "failed" || phase === "rejected") endStep(cycleId, "failed", undefined, String(extra?.errorMessage ?? phase));
   const updates: Record<string, unknown> = { phase, status: phase === "failed" || phase === "rejected" ? phase : "running" };
   if (phase === "completed") updates.status = "completed";
   if (extra) Object.assign(updates, extra);
@@ -184,6 +205,7 @@ async function runPhases(args: {
 }): Promise<CycleResult> {
   const { cycleId, projectId, proj, userIdea, git } = args;
   let worktree: { path: string; branch: string } | null = null;
+  let ideaId: string | undefined = userIdea?.ideaId;
 
   try {
     // Phase 1: Observe
@@ -234,9 +256,11 @@ async function runPhases(args: {
         dismissedFindings: [],
       };
     } else {
-      // No deterministic stand-in: if the strategist can't decide, nothing is built.
+      // Backlog refill (the caller checked refillAllowed). No deterministic
+      // stand-in: if the strategist can't decide, nothing is built.
       strategy = await strategize(projectId, cycleId, observations);
     }
+    ideaId = userIdea?.ideaId ?? strategy.selectedIdeaId;
 
     if (!strategy.selectedIdea) {
       throw new Error(`No actionable idea selected${strategy.noActionJustification ? `: ${strategy.noActionJustification.slice(0, 300)}` : ""}. Nothing was built.`);
@@ -253,14 +277,44 @@ async function runPhases(args: {
     await updatePhase(cycleId, "planning");
     log.info({ cycleId, idea: selectedIdea.title }, "Phase 3: Planning");
 
-    let implPlan: Awaited<ReturnType<typeof plan>>;
-    try {
+    // Merged plan step: an item with a complete brief (steps, acceptance
+    // criteria, test plan) is built from it with no LLM call. Otherwise one
+    // planner call produces the plan AND the missing contract, which is saved
+    // on the item. Nothing is built without acceptance criteria and a test plan.
+    const ideaRow = ideaId ? (await db.select().from(schema.ideas).where(eq(schema.ideas.id, ideaId)))[0] : undefined;
+    const analysis = parseAnalysis(ideaRow?.analysis);
+    let implPlan: ImplementationPlan;
+    if (analysis && isBriefComplete(analysis)) {
+      implPlan = planFromContract(proj.appDir, selectedIdea, {
+        spec: analysis.spec, acceptance: analysis.acceptance, testPlan: analysis.testPlan,
+        userProblem: analysis.userProblem, expectedOutcome: analysis.expectedOutcome, definitionOfDone: analysis.definitionOfDone,
+      });
+      skipStep(cycleId, "planner_call", "The brief already has steps, acceptance criteria and a test plan");
+    } else {
       implPlan = await plan(proj.appDir, selectedIdea, observations);
-    } catch (planErr) {
-      rethrowIfLLMStop(planErr);
-      log.warn({ error: (planErr as Error).message }, "Planning failed — using the idea's brief as the plan");
-      const { planFromBrief } = await import("../agents/architect.js");
-      implPlan = planFromBrief(proj.appDir, selectedIdea, ["index.html"], (planErr as Error).message);
+      // Keep what the item already had; fill only the gaps.
+      const merged: IdeaAnalysis = {
+        ...(analysis || {}),
+        summary: analysis?.summary || selectedIdea.description.slice(0, 600),
+        spec: analysis?.spec?.length ? analysis.spec : implPlan.steps.map((st) => st.description),
+        acceptance: analysis?.acceptance?.length ? analysis.acceptance : implPlan.acceptanceCriteria,
+        risks: analysis?.risks || [],
+        verdict: analysis?.verdict || "build",
+        verdictReason: analysis?.verdictReason || "Planned in an iteration",
+      };
+      const fromPlan = contractFrom(implPlan);
+      merged.userProblem ||= fromPlan.userProblem;
+      merged.expectedOutcome ||= fromPlan.expectedOutcome;
+      if (!merged.testPlan?.length) merged.testPlan = fromPlan.testPlan;
+      merged.definitionOfDone ||= fromPlan.definitionOfDone;
+      if (!merged.acceptance?.length) merged.acceptance = implPlan.acceptanceCriteria;
+      implPlan.acceptanceCriteria = merged.acceptance;
+      implPlan.testPlan = merged.testPlan;
+      if (ideaId) {
+        await db.update(schema.ideas).set({ analysis: JSON.stringify(merged), updatedAt: new Date().toISOString() }).where(eq(schema.ideas.id, ideaId));
+      }
+      const gaps = contractGaps(merged).filter((g) => g === "acceptance criteria" || g === "test plan");
+      if (gaps.length) throw new Error(`The plan has no ${gaps.join(" and no ")}, so nothing was built`);
     }
 
     await updatePhase(cycleId, "planning", {
@@ -441,6 +495,7 @@ async function runPhases(args: {
       const usage = iterationUsage(cycleId);
       return {
         cycleId,
+        ideaId,
         status: "rejected",
         improvement: selectedIdea.title,
         qualityBefore: observations.qualityScore,
@@ -564,6 +619,7 @@ async function runPhases(args: {
     const usage = iterationUsage(cycleId);
     return {
       cycleId,
+      ideaId,
       status: "completed",
       improvement: selectedIdea.title,
       commitSha: commitResult.sha,
@@ -602,7 +658,7 @@ async function runPhases(args: {
       .where(eq(schema.projects.id, projectId));
 
     const usage = iterationUsage(cycleId);
-    return { cycleId, status: "failed", tokensUsed: usage.tokens, requestCount: usage.calls, error: msg, quotaPaused: globalStop, timedOut: error instanceof CycleCancelled };
+    return { cycleId, ideaId, status: "failed", tokensUsed: usage.tokens, requestCount: usage.calls, error: msg, quotaPaused: globalStop, timedOut: error instanceof CycleCancelled };
   }
 }
 

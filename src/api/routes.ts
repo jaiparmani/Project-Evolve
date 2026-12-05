@@ -1,7 +1,9 @@
-import { Router } from "express";
-import { db, schema } from "../db/index.js";
+import { Router, type Request, type Response } from "express";
+import { db, schema, sqlite } from "../db/index.js";
 import { eq, desc, sql, count } from "drizzle-orm";
-import { getWorkerStatus, getRunning, setRunning, setCycleId, getEvolutionMode, setEvolutionMode, type EvolutionMode } from "../worker/state.js";
+import { getWorkerStatus, getRunning, setRunning, setCycleId } from "../worker/state.js";
+import { getOperatingMode, setOperatingMode, normaliseMode, OPERATING_MODES, MODE_INFO, kindsFor } from "../core/modes.js";
+import { getSteps } from "../core/steps.js";
 import { getDeployStatus } from "../deploy/deployer.js";
 import { runCycle, cancelCycle, type UserIdea, type CycleResult } from "../worker/cycle.js";
 import { childLogger } from "../core/logger.js";
@@ -13,7 +15,7 @@ import { budgetStatus, recentCalls, setPolicy, closeBreaker, openBreaker, canSpe
 import { getSchedulerSettings, setSchedulerSettings, schedulerStatus, runIteration } from "../core/scheduler.js";
 import { lockStatus, ITERATION_LOCK } from "../core/lock.js";
 import { deployGateStatus, triggerDeploy, checkForUpdates, holdForDeploy } from "../deploy/update-gate.js";
-import { submitIdea, queueIdea, dismissIdea, moveIdea, editIdea, analyseIdea, claimNext, finishIdea, getBoard, getIdea, peekNext, ideaBrief, autoFill, getAutoplan, setAutoplan } from "../core/idea-queue.js";
+import { refillAllowed, findDuplicate, submitIdea, queueIdea, dismissIdea, moveIdea, editIdea, analyseIdea, claimNext, finishIdea, getBoard, getIdea, peekNext, ideaBrief, autoFill, getAutoplan, setAutoplan } from "../core/idea-queue.js";
 
 const log = childLogger("api");
 export const apiRouter = Router();
@@ -146,7 +148,9 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
   setRunning(true);
   let claimedId: string | undefined;
   try {
-    // No explicit idea: take the next one from the idea queue, if any.
+    // No explicit idea: take the next eligible one from the backlog
+    // (deterministic). If there is none, the strategist may refill the
+    // backlog at most once a day; otherwise the iteration does nothing.
     if (!userIdea) {
       await autoFill().catch(() => 0);
       const claimed = await claimNext().catch(() => null);
@@ -154,6 +158,13 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
         claimedId = claimed.id;
         userIdea = { title: claimed.title, description: claimed.description, category: claimed.category, ideaId: claimed.id };
         log.info({ idea: claimed.title }, "Building next idea from the queue");
+      } else {
+        const refill = await refillAllowed();
+        if (!refill.ok) {
+          log.info({ reason: refill.reason }, "No eligible work and no refill allowed — nothing to do");
+          return { cycleId: "", status: "no_work", tokensUsed: 0, requestCount: 0, error: `No eligible work: ${refill.reason}` };
+        }
+        log.info("Backlog empty — the strategist will refill it");
       }
     } else if (userIdea.ideaId) {
       claimedId = userIdea.ideaId;
@@ -176,7 +187,8 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
     }
     try {
       const result = await runCycle(projects[0].id, userIdea);
-      if (claimedId) await finishIdea(claimedId, result).catch(() => {});
+      const finishedId = claimedId ?? result.ideaId;
+      if (finishedId) await finishIdea(finishedId, result).catch(() => {});
       return result;
     } catch (e) {
       if (claimedId) await finishIdea(claimedId, { status: "failed", error: (e as Error).message }).catch(() => {});
@@ -312,14 +324,16 @@ apiRouter.post("/ideas/autoplan", async (req, res) => {
 
 apiRouter.get("/ideas/next", async (_req, res) => {
   const next = await peekNext();
-  res.json({ next, brief: next ? ideaBrief(next) : null, mode: getEvolutionMode() });
+  res.json({ next, brief: next ? ideaBrief(next) : null, mode: getOperatingMode() });
 });
 
 apiRouter.post("/ideas", async (req, res) => {
   const { title, description, top } = req.body || {};
   if (!title || typeof title !== "string" || !title.trim()) return res.status(400).json({ error: "title is required" });
+  // A person may still add something similar to past work (they decide), but is told about it.
+  const duplicateOf = await findDuplicate(title);
   const idea = await submitIdea({ title, description, top: !!top });
-  res.json({ ok: true, idea });
+  res.json({ ok: true, idea, duplicateOf });
 });
 
 apiRouter.get("/ideas/:id", async (req, res) => {
@@ -357,46 +371,6 @@ apiRouter.post("/ideas/:id/reanalyse", async (req, res) => {
   setImmediate(() => { analyseIdea(req.params.id).catch(() => {}); });
 });
 
-// Idea planner: generate specific feature ideas
-const FEATURE_IDEAS = [
-  // ── Productivity tools ──
-  { title: "Add drag-and-drop todo list", description: "Interactive todo list with add/delete/reorder/check-off, persisted in localStorage", category: "tool" },
-  { title: "Add Pomodoro focus timer", description: "25/5/15 minute timer with start/pause/skip, lap counter, and toast notifications", category: "tool" },
-  { title: "Add scientific calculator", description: "Full calculator with parentheses, history, and keyboard support", category: "tool" },
-  { title: "Add markdown notepad with live preview", description: "Split-pane editor: write markdown on the left, see rendered HTML on the right, auto-saves to localStorage", category: "tool" },
-  { title: "Add stopwatch with lap times", description: "Precision stopwatch with start/stop/lap/reset and lap time history", category: "tool" },
-  { title: "Add weekly habit tracker", description: "Track daily habits on a 7-day grid with checkmarks, persisted in localStorage", category: "tool" },
-  { title: "Add world clock with timezones", description: "Show current time in 6 major cities with live-updating seconds", category: "tool" },
-  // ── Developer tools ──
-  { title: "Add JSON formatter and validator", description: "Paste JSON, format/minify/validate with syntax highlighting and copy button", category: "devtool" },
-  { title: "Add Base64 encoder/decoder", description: "Encode text to Base64 or decode Base64 back to text with one-click copy", category: "devtool" },
-  { title: "Add regex tester with live matching", description: "Type a regex pattern and test string, see matches highlighted in real-time", category: "devtool" },
-  { title: "Add CSS gradient generator", description: "Pick two colors and direction, see live preview, copy the CSS code", category: "devtool" },
-  { title: "Add color picker and palette generator", description: "Pick a color, see HEX/RGB/HSL values, generate complement/analogous/shade palettes", category: "devtool" },
-  { title: "Add lorem ipsum generator", description: "Generate 1-10 paragraphs of placeholder text with one-click copy", category: "devtool" },
-  { title: "Add QR code generator", description: "Type any URL or text and see a QR code rendered on canvas", category: "devtool" },
-  // ── Security & utility ──
-  { title: "Add password generator", description: "Generate secure passwords with configurable length, uppercase, numbers, symbols, and strength meter", category: "tool" },
-  { title: "Add unit converter", description: "Convert between length/weight/temperature/data units with instant results", category: "tool" },
-  // ── More productivity ──
-  { title: "Add expense tracker", description: "Log expenses with amount/category/date, see totals and a pie-chart breakdown, persisted in localStorage", category: "tool" },
-  { title: "Add flashcard study system", description: "Create flashcard decks, flip to reveal answers, track correct/incorrect with spaced repetition", category: "tool" },
-  { title: "Add kanban board", description: "Three-column (To Do / In Progress / Done) board with draggable cards and localStorage persistence", category: "tool" },
-  { title: "Add bookmark manager", description: "Save and organize bookmarks with titles/URLs/tags, search and filter, export as JSON", category: "tool" },
-  { title: "Add countdown to custom date", description: "Set any target date and see a live countdown in days/hours/minutes/seconds", category: "tool" },
-  { title: "Add BMI calculator", description: "Enter height and weight, see BMI with color-coded category (underweight/normal/overweight/obese)", category: "tool" },
-  { title: "Add tip calculator", description: "Enter bill amount and tip %, see tip, total, and per-person split for up to 10 people", category: "tool" },
-  { title: "Add text diff checker", description: "Paste two texts side by side, see additions and deletions highlighted line by line", category: "devtool" },
-  { title: "Add URL encoder/decoder", description: "Encode special characters for URLs or decode percent-encoded strings", category: "devtool" },
-  { title: "Add hash generator (MD5/SHA)", description: "Generate MD5, SHA-1, SHA-256 hashes of any text input using Web Crypto API", category: "devtool" },
-  { title: "Add typing speed test", description: "Timed typing test with random sentences, WPM calculation, accuracy percentage", category: "tool" },
-  { title: "Add dice roller and coin flipper", description: "Roll any number of dice (d4-d100) or flip coins with animated results and history", category: "tool" },
-  { title: "Add command palette (Ctrl+K)", description: "Spotlight-style command palette to quickly navigate, toggle theme, and run actions", category: "interactive" },
-  { title: "Add interactive code playground", description: "Embedded HTML/CSS/JS editor with live preview in an iframe — build and test snippets", category: "devtool" },
-];
-
-let ideaPlannerTimer: ReturnType<typeof setInterval> | null = null;
-
 apiRouter.get("/idea-bank", async (_req, res) => {
   const ideas = await db.select().from(schema.ideas)
     .orderBy(desc(schema.ideas.createdAt))
@@ -404,53 +378,10 @@ apiRouter.get("/idea-bank", async (_req, res) => {
   res.json(ideas);
 });
 
-apiRouter.post("/idea-bank/generate", async (_req, res) => {
-  try {
-    const existingIdeas = await db.select({ title: schema.ideas.title }).from(schema.ideas);
-    const existingTitles = new Set(existingIdeas.map(i => i.title));
-
-    let fresh = FEATURE_IDEAS.filter(i => !existingTitles.has(i.title));
-    if (!fresh.length) {
-      // All ideas used — recycle with "v2/v3/..." suffix so they appear fresh
-      const round = Math.floor(existingTitles.size / FEATURE_IDEAS.length) + 1;
-      fresh = FEATURE_IDEAS.map(i => ({
-        ...i,
-        title: `${i.title} v${round}`,
-        description: `${i.description} — enhanced version with improvements`,
-      })).filter(i => !existingTitles.has(i.title));
-      if (!fresh.length) return res.json({ ok: true, generated: 0, message: "All idea rounds generated" });
-    }
-
-    const batch = fresh.slice(0, 5);
-    const { nanoid } = await import("nanoid");
-    const now = new Date().toISOString();
-
-    const projects = await db.select().from(schema.projects).limit(1);
-    const projectId = projects[0]?.id || "default";
-
-    for (const idea of batch) {
-      await db.insert(schema.ideas).values({
-        id: nanoid(),
-        projectId,
-        cycleId: null,
-        source: "library",
-        title: idea.title,
-        description: idea.description,
-        category: idea.category,
-        impact: Math.floor(Math.random() * 3) + 7,
-        confidence: 9,
-        effort: Math.floor(Math.random() * 3) + 2,
-        strategicValue: Math.floor(Math.random() * 3) + 7,
-        priorityScore: 50 + Math.floor(Math.random() * 50),
-        status: "proposed",
-        reason: "Generated by idea planner",
-        createdAt: now,
-      });
-    }
-    res.json({ ok: true, generated: batch.length });
-  } catch (e) {
-    res.status(500).json({ error: (e as Error).message });
-  }
+// The hard-coded idea library is gone: new work comes from people, the roadmap
+// file, or the strategist refilling an empty backlog (at most once a day).
+apiRouter.post("/idea-bank/generate", (_req, res) => {
+  res.status(410).json({ error: "The built-in idea library was removed. Add an idea, or let the strategist refill an empty backlog.", generated: 0 });
 });
 
 // Kept for the existing dashboard: "loop" now means the scheduler. There is no
@@ -470,18 +401,41 @@ apiRouter.get("/loop/status", (_req, res) => {
   res.json({ active: sched.enabled, intervalMinutes: sched.intervalMinutes, nextRunAt: sched.nextRunAt, ...getWorkerStatus() });
 });
 
-apiRouter.get("/evolution-mode", (_req, res) => {
-  res.json({ mode: getEvolutionMode() });
+function modeResponse() {
+  return { mode: getOperatingMode(), modes: OPERATING_MODES.map((m) => ({ id: m, ...MODE_INFO[m], kinds: kindsFor(m) })) };
+}
+apiRouter.get("/mode", (_req, res) => { res.json(modeResponse()); });
+apiRouter.get("/evolution-mode", (_req, res) => { res.json(modeResponse()); });
+
+function changeMode(req: Request, res: Response) {
+  const mode = normaliseMode((req.body || {}).mode);
+  if (!mode) return res.status(400).json({ error: `Invalid mode. Valid: ${OPERATING_MODES.join(", ")}` });
+  setOperatingMode(mode);
+  log.info({ mode }, "Operating mode changed");
+  res.json({ ok: true, ...modeResponse() });
+}
+apiRouter.put("/mode", changeMode);
+// Old name, kept for compatibility. Old values (features, quality, …) are mapped.
+apiRouter.post("/evolution-mode", changeMode);
+
+// ---------- Iteration history ----------
+apiRouter.get("/iterations", async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 200);
+  const rows = sqlite.prepare(
+    `SELECT c.id, c.cycle_number AS cycleNumber, c.status, c.phase, c.selected_improvement AS improvement, c.error_message AS error,
+            c.started_at AS startedAt, c.completed_at AS completedAt,
+            (SELECT count(*) FROM llm_calls l WHERE l.iteration_id = c.id AND l.status IN ('ok','error','pending')) AS llmRequests,
+            (SELECT coalesce(sum(l.input_tokens + l.output_tokens), 0) FROM llm_calls l WHERE l.iteration_id = c.id AND l.status IN ('ok','error','pending')) AS tokens
+       FROM evolution_cycles c ORDER BY c.created_at DESC LIMIT ?`,
+  ).all(limit);
+  res.json(rows);
 });
 
-apiRouter.post("/evolution-mode", (req, res) => {
-  const { mode } = req.body;
-  const valid: EvolutionMode[] = ["foundation", "features", "quality", "polish"];
-  if (!valid.includes(mode)) {
-    return res.status(400).json({ error: `Invalid mode. Valid: ${valid.join(", ")}` });
-  }
-  setEvolutionMode(mode);
-  res.json({ ok: true, mode });
+apiRouter.get("/iterations/:id", async (req, res) => {
+  const [cycle] = await db.select().from(schema.evolutionCycles).where(eq(schema.evolutionCycles.id, req.params.id));
+  if (!cycle) return res.status(404).json({ error: "Not found" });
+  const calls = sqlite.prepare("SELECT id, agent, model, attempt, status, http_status, input_tokens, output_tokens, duration_ms, error, created_at FROM llm_calls WHERE iteration_id = ? ORDER BY created_at").all(cycle.id);
+  res.json({ cycle, steps: getSteps(cycle.id), llmCalls: calls });
 });
 
 apiRouter.get("/commits", async (_req, res) => {

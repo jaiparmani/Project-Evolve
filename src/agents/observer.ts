@@ -1,7 +1,4 @@
-import { chatForTask } from "../llm/router.js";
-import { rethrowIfLLMStop } from "../llm/budget.js";
 import { db, schema } from "../db/index.js";
-import { eq, desc } from "drizzle-orm";
 import { childLogger } from "../core/logger.js";
 import { nanoid } from "nanoid";
 import { readdirSync, readFileSync, statSync, existsSync } from "fs";
@@ -92,25 +89,6 @@ function scanDirectory(
   return { files, totalLines, extensions };
 }
 
-function readFullFiles(dir: string, files: string[], maxFiles = 15): string {
-  const codeFiles = files.filter((f) => {
-    const ext = extname(f);
-    return [".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json"].includes(ext);
-  });
-  const sampled = codeFiles.slice(0, maxFiles);
-  const parts: string[] = [];
-  for (const f of sampled) {
-    try {
-      const fullPath = resolve(dir, f);
-      const st = statSync(fullPath);
-      if (st.size > 50_000) continue;
-      const content = readFileSync(fullPath, "utf-8");
-      parts.push(`--- ${f} (${content.split("\n").length} lines) ---\n${content}`);
-    } catch {}
-  }
-  return parts.join("\n\n");
-}
-
 async function gatherVerifiableFacts(appDir: string): Promise<string> {
   const facts: string[] = [];
 
@@ -163,7 +141,6 @@ export async function observe(
   log.info({ projectId, cycleId }, "Starting observation");
 
   const scan = scanDirectory(appDir);
-  const codeContent = readFullFiles(appDir, scan.files);
   const verifiedFacts = await gatherVerifiableFacts(appDir);
 
   const roadmapEval = evaluateRoadmap(appDir);
@@ -188,112 +165,11 @@ export async function observe(
     "Roadmap evaluated"
   );
 
-  const recentCycles = await db
-    .select()
-    .from(schema.evolutionCycles)
-    .where(eq(schema.evolutionCycles.projectId, projectId))
-    .orderBy(desc(schema.evolutionCycles.createdAt))
-    .limit(5);
-
-  const recentMemories = await db
-    .select()
-    .from(schema.memories)
-    .where(eq(schema.memories.projectId, projectId))
-    .orderBy(desc(schema.memories.importance))
-    .limit(10);
-
-  const historyContext = recentCycles
-    .map(
-      (c) =>
-        `Cycle ${c.cycleNumber}: ${c.status} - ${c.selectedImprovement || "none"} (${c.lessonsLearned || "no lessons"})`
-    )
-    .join("\n");
-
-  const memoryContext = recentMemories.map((m) => `[${m.category}] ${m.content}`).join("\n");
-
-  const prompt = `You are an application observer agent. Analyze this application and identify areas for improvement.
-
-STRICT RULES:
-1. Every finding MUST include the exact file path where the issue exists.
-2. Include a "confidence" score (0.0 to 1.0) — how certain you are this is a real issue.
-3. Set "verified" to true ONLY if you can point to specific code proving the issue. Set false for hypotheses.
-4. Do NOT report a vulnerability based solely on a dependency name — you must find the vulnerable usage pattern in code.
-5. Do NOT report accessibility issues unless you identify specific missing ARIA attributes or semantic HTML violations with file paths.
-6. Distinguish between actual defects (bugs, errors) and improvement opportunities (refactors, features).
-7. Check the VERIFIED FACTS below — these are ground truth. Do not contradict them.
-
-APPLICATION STATE:
-- Files: ${scan.files.length}
-- Total lines: ${scan.totalLines}
-- File types: ${JSON.stringify(scan.extensions)}
-- File list: ${scan.files.join(", ")}
-
-VERIFIED FACTS (ground truth from automated checks):
-${verifiedFacts}
-
-EVOLUTION ROADMAP:
-Current Stage: ${roadmapContext.currentStageName} (${roadmapContext.overallProgress}% overall progress)
-Stage Goals:
-${roadmapContext.currentStageGoals.map((g) => `  - ${g}`).join("\n")}
-
-Failing Gates (things that must be fixed to advance):
-${failingGates.length > 0 ? failingGates.map((g) => `  - ${g}`).join("\n") : "  None — all gates pass for current stage"}
-
-Stage Progress:
-${roadmapContext.stageProgress.map((s) => `  ${s.name}: ${s.percentComplete}%${s.isComplete ? " ✓" : ""}`).join("\n")}
-
-IMPORTANT: Focus your observations on issues that block the CURRENT STAGE goals. Observations aligned with the roadmap should have higher severity.
-
-FULL SOURCE CODE:
-${codeContent.slice(0, 8000)}
-
-RECENT EVOLUTION HISTORY:
-${historyContext || "No previous cycles"}
-
-MEMORIES:
-${memoryContext || "No memories yet"}
-
-Return JSON:
-{
-  "observations": [
-    {
-      "category": "ui|ux|feature|architecture|performance|security|testing|accessibility|design",
-      "description": "What you observed — must reference specific code",
-      "severity": "low|medium|high|critical",
-      "details": "Exact evidence: file path, line content, what is wrong",
-      "filePath": "path/to/file.ts",
-      "lineRange": "10-15",
-      "confidence": 0.0-1.0,
-      "verified": true|false
-    }
-  ],
-  "appSummary": "Brief summary of the application's current state",
-  "qualityScore": 0-100,
-  "qualityDimensions": {
-    "functionality": null or 0-100,
-    "correctness": null or 0-100,
-    "accessibility": null or 0-100,
-    "performance": null or 0-100,
-    "security": null or 0-100,
-    "testCoverage": null or 0-100,
-    "reliability": null or 0-100
-  }
-}
-
-Set a dimension to null if you cannot measure it. Do not invent scores — only score what you can verify from the code.
-Focus on meaningful, evidence-backed improvements. Prefer fewer high-confidence findings over many speculative ones.`;
-
-  let raw: Record<string, unknown> = {};
-  try {
-    const result = await chatForTask("observe", [
-      { role: "system", content: "You are a senior software engineer performing an evidence-based application review. Every finding must cite specific code. Reply with ONLY valid JSON." },
-      { role: "user", content: prompt },
-    ], { jsonMode: true });
-    raw = (result as { data: Record<string, unknown> }).data;
-  } catch (llmErr) {
-    rethrowIfLLMStop(llmErr);
-    log.warn({ error: (llmErr as Error).message }, "LLM call failed — falling back to baseline observations");
-  }
+  // Phase 2: the Observer is a deterministic collector. It no longer asks
+  // the LLM to review the code (that call was ~1 request per iteration and
+  // its findings were not used for selection any more). Findings come from
+  // automated checks and the roadmap gates.
+  const raw: Record<string, unknown> = {};
 
   const defaultDimensions: QualityDimensions = {
     functionality: null,
@@ -317,7 +193,6 @@ Focus on meaningful, evidence-backed improvements. Prefer fewer high-confidence 
   })) : [];
 
   if (parsedObservations.length === 0) {
-    log.warn("LLM returned zero observations — generating baseline from automated checks");
     parsedObservations = generateBaselineObservations(appDir, verifiedFacts);
   }
 

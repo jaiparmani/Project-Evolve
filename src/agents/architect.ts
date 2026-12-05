@@ -1,12 +1,11 @@
 import { chatForTask } from "../llm/router.js";
-import { rethrowIfLLMStop } from "../llm/budget.js";
 import { childLogger } from "../core/logger.js";
 import { readdirSync, readFileSync, existsSync } from "fs";
 import { resolve, extname } from "path";
 
 const log = childLogger("architect");
 
-interface ImplementationPlan {
+export interface ImplementationPlan {
   title: string;
   approach: string;
   steps: Array<{ step: number; description: string; files: string[] }>;
@@ -16,6 +15,13 @@ interface ImplementationPlan {
   acceptanceCriteria: string[];
   regressionRisks: string[];
   estimatedComplexity: "low" | "medium" | "high";
+  // Backlog contract (Phase 2); the planner fills these in when the brief lacks them.
+  userProblem?: string;
+  expectedOutcome?: string;
+  testPlan?: string[];
+  definitionOfDone?: string;
+  planSource?: string;
+  planError?: string;
 }
 
 function getProjectStructure(dir: string, depth = 3, prefix = ""): string[] {
@@ -143,7 +149,11 @@ Create a precise implementation plan. Return JSON:
   "filesToCreate": ["new/file.ts"],
   "filesToModify": ["existing/file.ts"],
   "filesToDelete": [],
-  "acceptanceCriteria": ["The thing works", "Tests pass"],
+  "acceptanceCriteria": ["3-5 observable checks that prove it works"],
+  "testPlan": ["2-5 checks that can be run or verified"],
+  "userProblem": "the problem a user has today that this solves",
+  "expectedOutcome": "what a user can do once it ships",
+  "definitionOfDone": "one sentence",
   "regressionRisks": ["Might break X"],
   "estimatedComplexity": "low|medium|high"
 }
@@ -154,20 +164,53 @@ Spread the work across as many files as it needs (new files are welcome); 3-8 st
 If the description names files, pages or folders, include every one of them in filesToCreate or filesToModify.
 The app is served as static files: any new page or script must be linked from index.html (or the shared nav) so users can reach it.`;
 
-  try {
-    const result = await chatForTask("plan", [
+  // No fallback: if the planner fails, the iteration stops (Phase 1/2 rule).
+  const result = await chatForTask("plan", [
       { role: "system", content: "You are a senior software architect. Reply with ONLY valid JSON." },
       { role: "user", content: prompt },
     ], { jsonMode: true, maxTokens: 6144, timeoutMs: 150_000 });
 
-    const data = (result as unknown as { data: ImplementationPlan }).data;
-    if (!Array.isArray(data?.steps) || !data.steps.length) throw new Error("Planner returned no steps");
-    log.info({ steps: data.steps?.length, complexity: data.estimatedComplexity }, "Plan complete");
-    return { ...data, planSource: "llm" } as ImplementationPlan;
-  } catch (err) {
-    rethrowIfLLMStop(err);
-    const reason = (err as Error).message;
-    log.warn({ error: reason }, "LLM planning failed — building the plan from the idea's brief");
-    return planFromBrief(appDir, selectedIdea, keyFiles, reason);
+  const data = (result as unknown as { data: ImplementationPlan }).data;
+  if (!Array.isArray(data?.steps) || !data.steps.length) throw new Error("The planner returned no steps, so nothing was built");
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String).map((x) => x.trim()).filter(Boolean) : []);
+  const plan: ImplementationPlan = {
+    ...data,
+    acceptanceCriteria: list(data.acceptanceCriteria),
+    testPlan: list(data.testPlan),
+    planSource: "llm",
+  };
+  log.info({ steps: plan.steps.length, complexity: plan.estimatedComplexity }, "Plan complete");
+  return plan;
+}
+
+/**
+ * The plan for an item whose brief is already complete (steps, acceptance
+ * criteria, test plan): built without an LLM call.
+ */
+export function planFromContract(
+  appDir: string,
+  idea: { title: string; description: string },
+  contract: { spec: string[]; acceptance: string[]; testPlan?: string[]; userProblem?: string; expectedOutcome?: string; definitionOfDone?: string },
+): ImplementationPlan {
+  const base = planFromBrief(appDir, idea, existsSync(resolve(appDir, "index.html")) ? ["index.html"] : [], "");
+  const steps = contract.spec.slice(0, 10).map((d, i) => ({
+    step: i + 1,
+    description: d,
+    files: base.filesToCreate.concat(base.filesToModify).filter((p) => d.includes(p)),
+  }));
+  if (steps.length && !steps.some((st) => st.files.length) && base.filesToModify.length) steps[0].files = base.filesToModify.slice(0, 1);
+  if (contract.testPlan?.length) {
+    steps.push({ step: steps.length + 1, description: `Make sure these checks hold (add tests where the app has a test setup): ${contract.testPlan.join("; ")}`, files: [] });
   }
+  return {
+    ...base,
+    steps: steps.length ? steps : base.steps,
+    acceptanceCriteria: contract.acceptance,
+    testPlan: contract.testPlan,
+    userProblem: contract.userProblem,
+    expectedOutcome: contract.expectedOutcome,
+    definitionOfDone: contract.definitionOfDone,
+    planSource: "brief",
+    planError: undefined,
+  };
 }

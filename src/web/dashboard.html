@@ -957,7 +957,8 @@
       running: ['info', 'Running'], pending: ['neutral', 'Pending'], proposed: ['info', 'Proposed'],
       selected: ['accent', 'Built'], implemented: ['success', 'Implemented'],
       evaluating: ['info', 'Analysing'], queued: ['accent', 'Queued'], building: ['info', 'Building'],
-      shipped: ['success', 'Shipped'], dismissed: ['neutral', 'Dismissed'],
+      shipped: ['success', 'Shipped'], dismissed: ['neutral', 'Dismissed'], blocked: ['danger', 'Blocked'],
+      no_work: ['neutral', 'No work'], skipped: ['neutral', 'Skipped'], succeeded: ['success', 'Succeeded'],
     };
     const LIVE_STATUS = new Set(['running', 'evaluating', 'building']);
     function badge(status) {
@@ -1027,7 +1028,7 @@
     // ---------- State ----------
     const state = {
       status: null, cycles: [], loop: null, roadmap: null, snapshots: [], ideaBank: [], board: null, ideaTab: 'system',
-      usage: null, configs: null, mode: 'foundation', offline: false,
+      usage: null, configs: null, mode: 'feature', offline: false,
       history: { items: [], filter: 'all', loaded: false, loading: false, more: false },
       changelog: null, previewVersion: 'live', files: { cycleId: null, list: [], idx: 0 },
     };
@@ -1042,10 +1043,10 @@
     };
     const PHASES = ['observing', 'strategizing', 'planning', 'building', 'evaluating', 'committing', 'deploying', 'learning'];
     const MODES = {
-      foundation: ['Foundation', 'Types, tests and error handling'],
-      features: ['Features', 'Visible, user-facing functionality'],
-      quality: ['Quality', 'Accessibility, security, coverage'],
-      polish: ['Polish', 'Visual design, motion and docs'],
+      paused: ['Paused', 'Nothing runs on schedule'],
+      feature: ['Feature', 'New features and their enhancements'],
+      enhancement: ['Enhancement', 'Plus reliability, performance, accessibility'],
+      optimisation: ['Optimisation', 'Plus refactoring and architecture'],
     };
     let view = 'overview';
     let loading = false;
@@ -1516,11 +1517,11 @@
 
     function suggestionRow(i, opts = {}) {
       const st = i.status;
-      const open = st === 'proposed' || st === 'failed' || st === 'dismissed' || st === 'shipped';
+      const open = st === 'proposed' || st === 'failed' || st === 'blocked' || st === 'dismissed' || st === 'shipped';
       return `<div class="q-item" data-action="idea-open" data-id="${esc(i.id)}" tabindex="0">
         <div class="q-main">
           <div class="q-title"><span class="truncate">${esc(i.title)}</span></div>
-          <div class="q-desc">${esc(st === 'failed' && i.reason ? 'Last attempt: ' + i.reason : summaryOf(i))}</div>
+          <div class="q-desc">${esc((st === 'failed' || st === 'blocked') && i.reason ? 'Last attempt: ' + i.reason : summaryOf(i))}</div>
           <div class="q-meta">${opts.status ? badge(st) : ''}${srcBadge(i)}<span class="tag hide-sm">${esc(i.category || 'feature')}</span>${scoreHtml(i)}${i.times > 1 ? `<span class="times">proposed ${i.times}×</span>` : ''}<span class="times">${ago(i.updated_at || i.created_at)}</span></div>
         </div>
         <div class="q-ctrl" style="flex-direction:row">
@@ -1545,7 +1546,7 @@
       $$('#ideaTabs [data-count]').forEach((el) => { el.textContent = counts[el.dataset.count] === '' ? '' : counts[el.dataset.count]; });
       $$('#ideaTabs button').forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.tab === state.ideaTab)));
       $('#ideaTabTools').innerHTML = state.ideaTab === 'library'
-        ? `<button class="btn sm" type="button" data-action="generate">${icon('plus', 14)}Add 5 more</button>`
+        ? `<span class="muted" style="font-size:12.5px">The built-in library was retired. Add your own ideas instead.</span>`
         : state.ideaTab === 'system' ? `<span class="muted" style="font-size:12.5px">Proposed by the strategist each cycle · duplicates merged</span>` : '';
       const body = $('#ideasTabBody');
       if (!b) { body.innerHTML = skelRows(5); return; }
@@ -1572,7 +1573,7 @@
       if (!i) { $('#drawerTitle').textContent = 'Unavailable'; $('#drawerBody').innerHTML = empty("Couldn't load this idea", 'Try again in a moment.', 'alert'); return; }
       const a = analysisOf(i);
       const pos = (state.board?.queue || []).findIndex((q) => q.id === i.id);
-      const open = ['proposed', 'failed', 'dismissed', 'shipped'].includes(i.status);
+      const open = ['proposed', 'failed', 'blocked', 'dismissed', 'shipped'].includes(i.status);
       const verdictIcon = { build: 'checkCircle', rework: 'alert', reject: 'x' };
       $('#drawerEyebrow').textContent = `${i.source === 'user' ? 'Your idea' : i.source === 'library' ? 'Library idea' : 'AI suggestion'}${pos >= 0 ? ` · #${pos + 1} in queue` : ''}`;
       $('#drawerTitle').textContent = i.title;
@@ -1590,7 +1591,7 @@
           ${open ? `<button class="btn sm primary" type="button" data-action="idea-queue" data-top="1" data-id="${esc(i.id)}">${icon('zap', 14)}Build next</button><button class="btn sm" type="button" data-action="idea-queue" data-id="${esc(i.id)}">${icon('plus', 14)}Add to queue</button>` : ''}
           ${i.status === 'queued' && pos > 0 ? `<button class="btn sm" type="button" data-action="idea-move" data-dir="top" data-id="${esc(i.id)}">${icon('top', 14)}Move to top</button>` : ''}
           ${i.source === 'user' && i.status !== 'building' ? `<button class="btn sm" type="button" data-action="idea-edit" data-id="${esc(i.id)}">${icon('edit', 14)}Edit</button>` : ''}
-          ${['queued', 'proposed', 'failed'].includes(i.status) ? `<button class="btn sm" type="button" data-action="idea-reanalyse" data-id="${esc(i.id)}">${icon('sparkles', 14)}Re-analyse</button>` : ''}
+          ${['queued', 'proposed', 'failed', 'blocked'].includes(i.status) ? `<button class="btn sm" type="button" data-action="idea-reanalyse" data-id="${esc(i.id)}">${icon('sparkles', 14)}Re-analyse</button>` : ''}
           ${['queued', 'evaluating', 'proposed'].includes(i.status) ? `<button class="btn sm ghost" type="button" data-action="idea-dismiss" data-id="${esc(i.id)}">${icon('trash', 14)}${i.status === 'proposed' ? 'Dismiss' : 'Remove'}</button>` : ''}
         </div>
         <div id="ideaEdit"></div>
@@ -1599,12 +1600,15 @@
         <div class="section"><h3>${a && a.summary ? 'Summary' : 'Description'}</h3><p class="prose">${esc((a && a.summary) || i.description)}</p></div>
         ${a && a.summary && i.description && a.summary !== i.description ? `<div class="section"><h3>Original request</h3><div class="callout">${esc(i.description)}</div></div>` : ''}
         ${a && a.remaining && a.remaining.length && i.status !== 'shipped' ? `<div class="section"><h3>Still to do from earlier attempts</h3><ul class="check-list risk-list">${a.remaining.map((x) => `<li>${icon('alert', 15)}<span>${esc(x)}</span></li>`).join('')}</ul></div>` : ''}
+        ${a && (a.userProblem || a.expectedOutcome) ? `<div class="section"><h3>Problem and outcome</h3>${a.userProblem ? `<p class="prose"><b>Problem:</b> ${esc(a.userProblem)}</p>` : ''}${a.expectedOutcome ? `<p class="prose" style="margin-top:6px"><b>Outcome:</b> ${esc(a.expectedOutcome)}</p>` : ''}</div>` : ''}
         ${a && a.spec && a.spec.length ? `<div class="section"><h3>Build spec</h3><ol class="plan-steps">${a.spec.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>` : ''}
         ${a && a.acceptance && a.acceptance.length ? `<div class="section"><h3>Done when</h3><ul class="check-list">${a.acceptance.map((x) => `<li>${icon('check', 15)}<span>${esc(x)}</span></li>`).join('')}</ul></div>` : ''}
+        ${a && a.testPlan && a.testPlan.length ? `<div class="section"><h3>Test plan</h3><ul class="check-list">${a.testPlan.map((x) => `<li>${icon('check', 15)}<span>${esc(x)}</span></li>`).join('')}</ul></div>` : ''}
+        ${a && ['queued', 'proposed', 'evaluating'].includes(i.status) && !(a.acceptance && a.acceptance.length && a.testPlan && a.testPlan.length) ? `<div class="section"><div class="callout">${icon('info', 14)} The brief has no ${!(a.acceptance && a.acceptance.length) ? 'acceptance criteria' : 'test plan'} yet. The iteration that picks it will plan it first (one extra AI request).</div></div>` : ''}
         ${a && a.risks && a.risks.length ? `<div class="section"><h3>Risks & open questions</h3><ul class="check-list risk-list">${a.risks.map((x) => `<li>${icon('alert', 15)}<span>${esc(x)}</span></li>`).join('')}</ul></div>` : ''}
         ${!a && i.reason && i.source !== 'user' ? `<div class="section"><h3>Why the AI proposed it</h3><p class="prose">${esc(isAuto(i) ? i.reason.replace(/^Auto-planned by AI\s*·\s*/, '') : i.reason)}</p>${isAuto(i) ? '<p class="muted" style="font-size:12.5px;margin-top:8px">The AI planned this from its suggestions. Remove it and the next-best suggestion takes its place.</p>' : ''}</div>` : ''}
         ${i.cycle ? `<div class="section"><h3>Build</h3><div class="q-item" style="border:1px solid var(--border);border-radius:10px" data-cycle="${esc(i.cycle.id)}" tabindex="0"><div class="q-main"><div class="q-title">Cycle #${esc(i.cycle.cycle_number)}${i.cycle.new_version ? ` · v${esc(i.cycle.new_version)}` : ''}</div>${i.cycle.error_message ? `<div class="q-desc">${esc(i.cycle.error_message)}</div>` : ''}</div>${badge(i.cycle.status)}</div></div>` : ''}
-        ${i.status === 'failed' && i.reason ? `<div class="section"><h3>Why it failed</h3><div class="callout danger">${esc(i.reason)}</div></div>` : ''}
+        ${(i.status === 'failed' || i.status === 'blocked') && i.reason ? `<div class="section"><h3>${i.status === 'blocked' ? 'Why it is blocked' : 'Why it failed'}</h3><div class="callout danger">${esc(i.reason)}</div></div>` : ''}
         ${a && a.model ? `<p class="muted" style="font-size:12px;margin-top:24px">Analysed by <span class="mono">${esc(a.model)}</span></p>` : ''}
       `;
       $('#drawerBody').dataset.idea = JSON.stringify({ id: i.id, title: i.title, description: i.description });
@@ -1656,7 +1660,7 @@
     }
     function renderConfig() {
       const s = state.status || {};
-      $('#cfgEngine').innerHTML = kvRows(Object.assign({ evolution_mode: state.mode, loop_active: !!state.loop?.active }, s.worker || {}));
+      $('#cfgEngine').innerHTML = kvRows(Object.assign({ operating_mode: state.mode, loop_active: !!state.loop?.active }, s.worker || {}));
       $('#cfgDeploy').innerHTML = kvRows(s.deploy);
       $('#cfgLlm').innerHTML = kvRows(s.llm);
       const b = state.budget;
@@ -1775,8 +1779,9 @@
       const btn = form.querySelector('button[type="submit"]');
       setBusy(btn, true, 'Adding…');
       try {
-        await post('/ideas', { title, description: details || title, top });
-        toast(top ? 'Added to the front of the queue. The AI is analysing it now.' : 'Added to the queue. The AI is analysing it now.', 'success');
+        const r = await post('/ideas', { title, description: details || title, top });
+        if (r && r.duplicate_of) toast(`Similar to "${r.duplicate_of.title}" (${r.duplicate_of.status}). Added anyway; remove it if it's a repeat.`, 'info');
+        else toast(top ? 'Added to the front of the queue. The AI is analysing it now.' : 'Added to the queue. The AI is analysing it now.', 'success');
         form.reset();
         state.ideaTab = view === 'ideas' ? state.ideaTab : 'mine';
         await loadBoard();
@@ -1841,20 +1846,9 @@
           if (mode === state.mode) return;
           const prev = state.mode;
           state.mode = mode; renderModes();
-          try { await post('/evolution-mode', { mode }); toast(`Mode set to ${MODES[mode][0]}`, 'success'); }
+          try { await put('/mode', { mode }); toast(`Mode set to ${MODES[mode][0]}`, 'success'); }
           catch (err) { state.mode = prev; renderModes(); toast(err.message, 'error'); }
           if (view === 'config') renderConfig();
-          return;
-        }
-        if (act === 'generate') {
-          setBusy(a, true, 'Generating…');
-          try {
-            const r = await post('/idea-bank/generate');
-            toast(r && r.generated ? `Added ${r.generated} new idea${r.generated === 1 ? '' : 's'}` : (r && r.message) || 'No new ideas to add', r && r.generated ? 'success' : 'info');
-            await loadIdeaBank();
-            loadBoard();
-          } catch (err) { toast(err.message, 'error'); }
-          finally { setBusy(a, false); }
           return;
         }
         if (act === 'idea-tab') { state.ideaTab = a.dataset.tab; if (view !== 'ideas') location.hash = 'ideas'; else renderIdeas(); return; }
@@ -1960,7 +1954,7 @@
       }, { rootMargin: '300px' });
       io.observe(f);
     } else { $('#ovFrame').dataset.armed = '1'; loadFrame($('#ovFrame')); }
-    get('/evolution-mode').then((m) => { if (m && MODES[m.mode]) { state.mode = m.mode; renderModes(); if (view === 'config') renderConfig(); } });
+    get('/mode').then((m) => { if (m && MODES[m.mode]) { state.mode = m.mode; renderModes(); if (view === 'config') renderConfig(); } });
     loadCore();
   })();
   </script>

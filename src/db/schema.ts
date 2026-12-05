@@ -86,6 +86,8 @@ export const ideas = sqliteTable("ideas", {
   pickedCycleId: text("picked_cycle_id"),
   updatedAt: text("updated_at"),
   attempts: integer("attempts").default(0),
+  /** feature | enhancement | reliability | refactor; null = derived from category. */
+  kind: text("kind"),
   createdAt: text("created_at").notNull(),
 });
 

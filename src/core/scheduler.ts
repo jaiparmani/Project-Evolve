@@ -16,6 +16,7 @@ import { config } from "./config.js";
 import { childLogger } from "./logger.js";
 import { acquireLock, releaseLock, renewLock, lockStatus, ITERATION_LOCK } from "./lock.js";
 import { canSpend } from "../llm/budget.js";
+import { getOperatingMode } from "./modes.js";
 
 const log = childLogger("scheduler");
 
@@ -174,6 +175,7 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
   };
 
   if (trigger !== "manual" && !settings.enabled) return skip("Scheduler is disabled");
+  if (trigger !== "manual" && getOperatingMode() === "paused") return skip("Operating mode is paused");
   if (deployHold()) return skip("A deploy is in progress");
   const spend = canSpend();
   if (!spend.ok) return skip(`${spend.reason}${spend.until ? ` (until ${spend.until})` : ""}`);
@@ -194,8 +196,8 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
   log.info({ slot, trigger }, "Iteration starting");
   try {
     const result = (await runner()) || {};
-    const ok = result.status === "completed";
-    finish(slot, ok ? "succeeded" : "failed", result.error ? String(result.error).slice(0, 500) : result.status ?? null, result.cycleId ?? null);
+    const label = result.status === "completed" ? "succeeded" : result.status === "no_work" ? "no_work" : "failed";
+    finish(slot, label, result.error ? String(result.error).slice(0, 500) : result.status ?? null, result.cycleId ?? null);
     return { slotKey: slot, status: "ran", result };
   } catch (e) {
     finish(slot, "failed", (e as Error).message.slice(0, 500));
