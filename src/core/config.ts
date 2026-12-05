@@ -57,6 +57,8 @@ export const config = {
     // 0 (default) = no cycle-count limit; the LLM budget still caps the day.
     maxCyclesPerDay: envInt("EVOLVE_MAX_CYCLES_PER_DAY", 0),
     cycleTimeoutMinutes: envInt("EVOLVE_CYCLE_TIMEOUT_MINUTES", 20),
+    /** "delivery" = feature-level delivery engine (src/delivery); "legacy" = the old one-idea cycle. */
+    engine: env("EVOLVE_ENGINE", "delivery") as "delivery" | "legacy",
     buildTimeoutSeconds: envInt("EVOLVE_BUILD_TIMEOUT_SECONDS", 240),
     maxBuildRetries: envInt("EVOLVE_MAX_BUILD_RETRIES", 2),
   },
@@ -69,8 +71,8 @@ export const config = {
    */
   budget: {
     /** HTTP requests to the gateway per iteration (cycle). */
-    maxCallsPerIteration: envInt("EVOLVE_MAX_REQUESTS_PER_CYCLE", 6),
-    maxTokensPerIteration: envInt("EVOLVE_MAX_TOKENS_PER_CYCLE", 60_000),
+    maxCallsPerIteration: envInt("EVOLVE_MAX_REQUESTS_PER_CYCLE", 10),
+    maxTokensPerIteration: envInt("EVOLVE_MAX_TOKENS_PER_CYCLE", 150_000),
     /** HTTP attempts for one logical call: 1 = never retry, 2 = one retry on 5xx/network/bad JSON. */
     maxAttemptsPerCall: envInt("EVOLVE_MAX_ATTEMPTS_PER_CALL", 2),
     maxCallsPerDay: envInt("EVOLVE_MAX_CALLS_PER_DAY", 60),

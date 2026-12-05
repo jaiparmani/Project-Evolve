@@ -41,6 +41,8 @@ export class LLMCallError extends Error {
     /** "global" = not caused by this iteration's work (breaker, quota, daily caps, outage). */
     public scope: "global" | "iteration" = "global",
     public resetAt: string | null = null,
+    /** HTTP status of the failed request, when there was one (the retry engine classifies by it). */
+    public httpStatus: number | null = null,
   ) {
     super(message);
     this.name = "LLMCallError";
@@ -79,14 +81,20 @@ export interface BudgetPolicy {
   breakerMaxCooldownMinutes: number;
   /** Max HTTP requests per agent (task) per UTC day. */
   agentDailyCaps: Record<string, number>;
+  /** Max HTTP requests per agent within one iteration (e.g. a feature is planned once). */
+  agentIterationCaps: Record<string, number>;
 }
+
+const DEFAULT_AGENT_ITERATION_CAPS: Record<string, number> = {
+  plan: 2, implement: 6, review: 4, strategize: 1, observe: 1, analyse: 2,
+};
 
 const DEFAULT_AGENT_CAPS: Record<string, number> = {
   observe: 24, strategize: 12, plan: 24, implement: 36, review: 36, analyse: 20, classify: 10, summarize: 10,
 };
 
 export function defaultPolicy(): BudgetPolicy {
-  return { ...config.budget, agentDailyCaps: { ...DEFAULT_AGENT_CAPS } };
+  return { ...config.budget, agentDailyCaps: { ...DEFAULT_AGENT_CAPS }, agentIterationCaps: { ...DEFAULT_AGENT_ITERATION_CAPS } };
 }
 
 const POLICY_KEY = "budget_policy";
@@ -272,6 +280,17 @@ export function iterationUsage(iterationId: string): Totals {
   return totals("iteration_id = ?", iterationId);
 }
 
+/**
+ * Requests that may still be made today and this iteration, for estimating
+ * whether a piece of work fits before starting it.
+ */
+export function remainingCalls(iterationId = currentIterationId()): { iteration: number; day: number; available: number } {
+  const policy = getPolicy();
+  const day = Math.max(0, policy.maxCallsPerDay - totals("created_at >= ?", startOfUtcDay()).calls);
+  const iteration = iterationId ? Math.max(0, policy.maxCallsPerIteration - iterationUsage(iterationId).calls) : Infinity;
+  return { iteration, day, available: Math.min(iteration, day) };
+}
+
 /** HTTP requests the current iteration may still make (Infinity outside an iteration). */
 export function remainingIterationCalls(iterationId = currentIterationId()): number {
   if (!iterationId) return Infinity;
@@ -346,6 +365,12 @@ function preflight(agent: string, messages: LLMMessage[], model: string, attempt
 
   const month = totals("created_at >= ?", startOfUtcMonth());
   if (month.tokens + estimate > policy.maxTokensPerMonth) refuse("budget", "global", `Monthly token limit would be exceeded (${month.tokens}/${policy.maxTokensPerMonth})`);
+
+  const iterCap = policy.agentIterationCaps[agent];
+  if (iterationId && iterCap !== undefined) {
+    const used = totals("iteration_id = ? AND agent = ?", iterationId, agent).calls;
+    if (used >= iterCap) refuse("budget", "iteration", `The ${agent} agent's limit for this iteration is reached (${used}/${iterCap})`);
+  }
 
   const cap = policy.agentDailyCaps[agent];
   if (cap !== undefined) {
@@ -423,13 +448,16 @@ export async function budgetedCall<T = Record<string, unknown>>(
           openBreaker(`Gateway quota exhausted: ${quota.message}`, quota.resetAt);
           throw new LLMCallError(`LLM quota used up${quota.resetAt ? ` until ${quota.resetAt}` : ""}`, "quota", "global", quota.resetAt);
         }
-        openBreaker(`Rate limited (429): ${msg.slice(0, 200)}`);
-        throw new LLMCallError(`Rate limited by the LLM gateway: ${msg.slice(0, 200)}`, "unavailable", "global");
+        // A plain rate limit is transient: it is never retried here (no tight
+        // loop), but counts towards the breaker, and the delivery retry engine
+        // backs off (30 s, 60 s, … with jitter) before trying the operation again.
+        recordFailure(`Rate limited (429): ${msg.slice(0, 200)}`);
+        throw new LLMCallError(`Rate limited by the LLM gateway: ${msg.slice(0, 200)}`, "unavailable", "global", null, 429);
       }
 
       recordFailure(msg.slice(0, 200));
       const retryable = status === null || status >= 500;
-      lastError = new LLMCallError(`LLM request failed (${agent}): ${msg.slice(0, 300)}`, "unavailable", "global");
+      lastError = new LLMCallError(`LLM request failed (${agent}): ${msg.slice(0, 300)}`, "unavailable", "global", null, status);
       if (!retryable) throw lastError;
       if (attempt < maxAttempts) { await sleep(2000); continue; }
       throw lastError;

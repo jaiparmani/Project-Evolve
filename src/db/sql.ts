@@ -287,6 +287,140 @@ CREATE TABLE IF NOT EXISTS snapshot_blobs (
 );
 `;
 
+/**
+ * Feature-level delivery (src/delivery): objectives → features → milestones,
+ * the iteration record with its persisted state machine, every attempt, and
+ * durable retries. Old ideas stay; ideas.feature_id links them to a feature.
+ */
+export const DELIVERY_SQL = `
+CREATE TABLE IF NOT EXISTS objectives (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT,
+  status TEXT DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS features (
+  id TEXT PRIMARY KEY,
+  objective_id TEXT,
+  epic TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  kind TEXT DEFAULT 'feature',
+  status TEXT DEFAULT 'proposed',
+  size TEXT,
+  value_score REAL DEFAULT 0,
+  scores TEXT,
+  acceptance TEXT,
+  dependencies TEXT,
+  estimated_iterations INTEGER,
+  estimated_calls INTEGER,
+  source TEXT DEFAULT 'system',
+  source_idea_ids TEXT,
+  blocked_reason TEXT,
+  failures INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  started_at TEXT,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_features_status ON features(status);
+
+CREATE TABLE IF NOT EXISTS milestones (
+  id TEXT PRIMARY KEY,
+  feature_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  layers TEXT,
+  subtasks TEXT,
+  acceptance TEXT,
+  test_plan TEXT,
+  files TEXT,
+  status TEXT DEFAULT 'pending',
+  attempts INTEGER DEFAULT 0,
+  partial_patch TEXT,
+  progress_notes TEXT,
+  last_error TEXT,
+  delivered_iteration_id TEXT,
+  commit_sha TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  completed_at TEXT,
+  UNIQUE(feature_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS delivery_iterations (
+  id TEXT PRIMARY KEY,
+  trigger TEXT,
+  feature_id TEXT,
+  milestone_id TEXT,
+  status TEXT NOT NULL,
+  state TEXT,
+  agent TEXT,
+  attempt INTEGER DEFAULT 0,
+  next_retry_at TEXT,
+  failure_class TEXT,
+  error TEXT,
+  verification TEXT,
+  diff TEXT,
+  commit_sha TEXT,
+  tests_added INTEGER DEFAULT 0,
+  tests_passed INTEGER DEFAULT 0,
+  criteria_total INTEGER DEFAULT 0,
+  criteria_passed INTEGER DEFAULT 0,
+  regression INTEGER DEFAULT 0,
+  recovered INTEGER DEFAULT 0,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_iterations_started ON delivery_iterations(started_at);
+
+CREATE TABLE IF NOT EXISTS delivery_transitions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  iteration_id TEXT NOT NULL,
+  from_state TEXT,
+  to_state TEXT NOT NULL,
+  detail TEXT,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_transitions_iteration ON delivery_transitions(iteration_id);
+
+CREATE TABLE IF NOT EXISTS delivery_attempts (
+  id TEXT PRIMARY KEY,
+  iteration_id TEXT NOT NULL,
+  milestone_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  operation TEXT NOT NULL,
+  status TEXT NOT NULL,
+  failure_class TEXT,
+  error TEXT,
+  root_cause TEXT,
+  strategy TEXT,
+  change_hash TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  UNIQUE(milestone_id, attempt, operation)
+);
+
+CREATE TABLE IF NOT EXISTS retry_schedule (
+  id TEXT PRIMARY KEY,
+  feature_id TEXT,
+  milestone_id TEXT,
+  operation TEXT NOT NULL,
+  failure_class TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  due_at TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',
+  error TEXT,
+  created_at TEXT NOT NULL,
+  consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_retry_schedule_due ON retry_schedule(status, due_at);
+`;
+
 /** Run a multi-statement DDL string one statement at a time. */
 export function applySql(sqlite: { exec(sql: string): unknown }, ddl: string) {
   for (const stmt of ddl.split(";").filter((s) => s.trim())) sqlite.exec(stmt + ";");

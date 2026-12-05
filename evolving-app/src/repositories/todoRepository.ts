@@ -1,4 +1,4 @@
-import { Todo } from "../models/todo";
+import { Todo } from "../models/todo.js";
 
 let todos: Todo[] = [];
 let nextId = 1;

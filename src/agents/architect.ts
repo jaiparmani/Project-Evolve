@@ -214,3 +214,86 @@ export function planFromContract(
     planError: undefined,
   };
 }
+
+// ---------- Feature planning (src/delivery) ----------
+
+export interface FeaturePlan {
+  scores: Record<string, unknown> | null;
+  /** The planner may say the feature is too small to stand alone. */
+  tooSmall: boolean;
+  milestones: Array<{
+    title: string; description: string; layers: string[]; subtasks: string[];
+    acceptance: string[]; testPlan: string[]; files: { create: string[]; modify: string[] };
+  }>;
+}
+
+const strList = (v: unknown, max = 12): string[] => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, max) : [];
+
+/**
+ * One planner call per feature, ever: the milestones are persisted and reused
+ * by every later iteration (no replanning). Each milestone is a vertical
+ * slice that one iteration can implement and test.
+ */
+export async function planFeature(
+  feature: { title: string; description: string; acceptance?: string[] },
+  ctx: { files: Array<{ path: string; size: number }>; scripts: Record<string, string>; dependencies: string[]; testConvention: string; outline: string },
+): Promise<FeaturePlan> {
+  const prompt = `Plan the delivery of one product feature as 2-5 milestones. Each milestone is a working vertical slice that ONE engineer can implement, test and ship in about an hour: real code in existing files or new files, plus automated tests.
+
+FEATURE: ${feature.title}
+${feature.description.slice(0, 1500)}
+${feature.acceptance?.length ? `\nFEATURE ACCEPTANCE:\n${feature.acceptance.map((a) => `- ${a}`).join("\n")}` : ""}
+
+PROJECT FILES:
+${ctx.files.map((f) => `${f.path} (${f.size} B)`).slice(0, 120).join("\n")}
+
+SCRIPTS: ${JSON.stringify(ctx.scripts)}
+DEPENDENCIES: ${ctx.dependencies.join(", ") || "none"}
+TESTS: ${ctx.testConvention}
+
+CODE OUTLINE:
+${ctx.outline}
+
+Return JSON:
+{
+  "tooSmall": false,
+  "scores": { "userImpact": 0-10, "productValue": 0-10, "technicalSignificance": 0-10, "completeness": 0-10, "dependencies": 0-10, "effortIterations": 1-8, "risk": 0-10, "roadmapRelevance": 0-10 },
+  "milestones": [
+    {
+      "title": "short, outcome-focused",
+      "description": "what the user can do after this milestone and how it is built (persistence, API, UI)",
+      "layers": ["backend", "frontend", "integration", "testing"],
+      "subtasks": ["concrete technical tasks"],
+      "acceptance": ["observable, testable criteria (3-6)"],
+      "testPlan": ["test cases to add in test/*.test.mjs"],
+      "files": { "create": ["paths relative to the app root"], "modify": ["existing paths"] }
+    }
+  ]
+}
+
+Rules:
+- Order milestones so each builds on the previous one; the first one delivers the core capability end to end (data + API + UI) in a minimal form.
+- Every milestone includes tests. No milestone is only documentation, styling, configuration or planning.
+- Use only the existing stack and dependencies. Paths must be inside the app.
+- Set tooSmall=true only if the whole feature is a trivial tweak that does not deserve milestones.`;
+  const r = await chatForTask("plan", [
+    { role: "system", content: "You are a principal engineer planning feature delivery. Reply with ONLY valid JSON." },
+    { role: "user", content: prompt },
+  ], { jsonMode: true, maxTokens: 6000 });
+  const d = (r as { data: Record<string, unknown> }).data;
+  const milestones = (Array.isArray(d.milestones) ? d.milestones as Array<Record<string, unknown>> : []).slice(0, 6).map((m) => {
+    const files = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;
+    return {
+      title: String(m.title ?? "").slice(0, 200),
+      description: String(m.description ?? ""),
+      layers: strList(m.layers, 6),
+      subtasks: strList(m.subtasks),
+      acceptance: strList(m.acceptance, 8),
+      testPlan: strList(m.testPlan, 10),
+      files: { create: strList(files.create, 15), modify: strList(files.modify, 15) },
+    };
+  }).filter((m) => m.title && m.acceptance.length && m.testPlan.length);
+  if (!milestones.length && d.tooSmall !== true) throw new Error("The planner returned no usable milestones (each needs acceptance criteria and tests)");
+  log.info({ feature: feature.title, milestones: milestones.length }, "Feature planned");
+  return { scores: (d.scores && typeof d.scores === "object" ? d.scores : null) as Record<string, unknown> | null, tooSmall: d.tooSmall === true, milestones };
+}

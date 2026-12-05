@@ -1,0 +1,177 @@
+# Autonomous feature delivery
+
+This document covers the delivery engine that replaced the one-idea-per-cycle loop
+as the default (`EVOLVE_ENGINE=delivery`). A scheduled iteration now succeeds only
+when it ships a substantial, tested and reviewed slice of a real feature. Spend
+alone is never counted as a success.
+
+## What changed (gap map)
+
+| Before | Now |
+| --- | --- |
+| A flat list of ideas, many of them trivial (lint, README, aria labels) | Objectives → features → 2–5 milestones, each with acceptance criteria and a test plan (`features`, `milestones` tables) |
+| Each cycle picked a new idea | The active feature continues across iterations until all its milestones are done |
+| "Success" meant the LLM returned files | Ten verification checks must pass before anything is committed |
+| A failure ended the cycle | Failures are classified; correctable ones get a targeted correction, transient ones back off with jitter, and outages become durable retries |
+| Cycle state lived in memory | A persisted state machine (`delivery_iterations`, `delivery_transitions`) recovers after a restart |
+| One per-cycle budget | Per-call, per-agent-per-iteration, per-iteration, daily and monthly caps, checked before each request |
+| Changes were written straight to the app | An isolated git worktree, baseline checks, merge only after acceptance, post-merge regression check with rollback |
+
+## Flow
+
+```
+QUEUED → FEATURE_SELECTED → FEATURE_PLANNED (once per feature; never replanned)
+       → MILESTONE_SELECTED → IMPLEMENTATION_STARTED → IMPLEMENTATION_COMPLETED
+       → TESTING → CODE_REVIEW → ACCEPTANCE_CHECK → COMMIT → ITERATION_SUCCEEDED
+on failure: VALIDATION_FAILED → FAILURE_ANALYSIS → CORRECTION → RETRY → IMPLEMENTATION_STARTED …
+ends: ITERATION_SUCCEEDED | ITERATION_PARTIAL | ITERATION_FAILED | RETRY_SCHEDULED
+      | BUDGET_EXHAUSTED | CANCELLED | NO_WORK
+```
+
+Each transition is validated against an edge list (`src/delivery/state.ts`) and stored with
+its payload. Iteration statuses shown in the dashboard: QUEUED, PLANNING, IMPLEMENTING,
+TESTING, REVIEWING, RETRYING, SUCCEEDED, PARTIALLY_SUCCEEDED, FAILED, BUDGET_EXHAUSTED,
+CANCELLED.
+
+## Modules
+
+| File | Role |
+| --- | --- |
+| `src/delivery/backlog.ts` | Features and milestones, `selectFeature`, `restructureBacklog` (folds queued ideas into features, groups trivial items into buckets, never deletes) |
+| `src/delivery/sizing.ts` | Trivial-task detection, value score (0–100), size; only substantial or large features are selectable |
+| `src/delivery/engine.ts` | `runDelivery` (orchestrator), git worktree handling, commit and merge, rollback, `recoverDelivery` |
+| `src/delivery/verify.ts` | Diff analysis and the verification checks |
+| `src/delivery/retry.ts` | Failure classification, backoff, durable retry schedule |
+| `src/delivery/state.ts` | State machine and transition log |
+| `src/delivery/context.ts` | Cached repository index so prompts don't resend the whole app |
+| `src/delivery/metrics.ts` | Delivery metrics, all computed from stored records |
+| `src/agents/architect.ts` `planFeature` | Architect: one plan call per feature |
+| `src/agents/builder.ts` | Engineer: writes code and tests (`requireTests`) |
+| `src/agents/critic.ts` `reviewDelivery` | Reviewer: reads the real diff and judges each acceptance criterion |
+
+## Verification checks
+
+All ten must pass for SUCCEEDED:
+
+1. **Source code changed:** at least `EVOLVE_MIN_SOURCE_LINES` meaningful lines. Whitespace, docs, lockfiles and formatting don't count.
+2. **Relevant to the feature:** planned files or feature terms appear in the diff.
+3. **Tests added:** new test cases.
+4. **Tests pass:** the test count must grow.
+5. **Type check and build:** only *new* error lines block, so pre-existing errors don't stop work.
+6. **No regression:** everything that passed at baseline still passes.
+7. **Diff reviewed and approved:** a superficial change is rejected.
+8. **Acceptance criteria satisfied.**
+9. **Committed:** merged with `--no-ff`.
+10. **Results persisted.**
+
+When the code gates pass but review or acceptance keeps failing, the result is
+PARTIALLY_SUCCEEDED. The work is saved as a patch on the milestone and resumed next time;
+it is never committed.
+
+## Retries
+
+- **Transient** (429, 5xx, timeouts): backoff with full jitter,
+  `delay = random(0, min(max, initial × multiplier^attempt))`. Defaults are 30 s, ×2, 15 min cap, 4 attempts.
+  Long waits, or an open breaker or quota reset, become a durable `retry_schedule` row. The
+  scheduler wakes for it, and it survives restarts.
+- **Correctable** (compile, test, missing tests, review): a targeted correction strategy goes to the
+  Engineer with the error output. If the same error comes back twice, the strategy changes.
+- **Non-retryable** (auth, invalid request, refused paths): stop.
+
+Every attempt is recorded in `delivery_attempts` with a unique key (milestone, attempt,
+operation), so a duplicate trigger can't run the same attempt twice. A milestone that already has a
+commit is never committed again.
+
+## Budget
+
+Each request is checked before it is sent (`src/llm/budget.ts`):
+
+- per-call attempts;
+- per-agent caps per iteration (`plan 2, implement 6, review 4, strategize 1, observe 1, analyse 2`);
+- per-iteration requests and tokens;
+- daily and monthly caps.
+
+An iteration starts only if at least an implement call and a review call are affordable. When
+the budget runs out mid-milestone, the result is BUDGET_EXHAUSTED and the partial work is saved,
+never reported as success.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVOLVE_ENGINE` | `delivery` | `legacy` restores the old idea cycle |
+| `EVOLVE_MAX_REQUESTS_PER_CYCLE` | **10** (was 6) | Requests per iteration |
+| `EVOLVE_MAX_TOKENS_PER_CYCLE` | **150000** (was 60000) | Tokens per iteration |
+| `EVOLVE_RETRY_INITIAL_SECONDS` | 30 | Backoff start |
+| `EVOLVE_RETRY_MULTIPLIER` | 2 | Backoff growth |
+| `EVOLVE_RETRY_MAX_SECONDS` | 900 | Backoff cap |
+| `EVOLVE_RETRY_MAX_ATTEMPTS` | 4 | Transient retries |
+| `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
+| `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
+| `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
+| `EVOLVE_ITERATION_MINUTES` | 45 | Wall-clock limit per iteration |
+
+The Render service sets `EVOLVE_MAX_REQUESTS_PER_CYCLE=6` and a 60k token cap. Those still apply
+there until they are raised. Six requests allow one plan, up to three implement attempts and one review.
+
+## API
+
+- `GET /api/delivery/current`: the active feature, its milestones, the latest iteration, the next retry
+- `GET|POST /api/delivery/features`, `GET /api/delivery/features/:id`
+- `POST /api/delivery/features/:id/(unblock|defer|activate)`
+- `POST /api/delivery/restructure`
+- `GET /api/delivery/iterations`, `GET /api/delivery/iterations/:id`: transitions, attempts, checks, diff
+- `GET /api/delivery/metrics`: primary is verified improvements in the last 7 days; secondary is LLM spend per delivery
+- `POST /api/delivery/deploy`: the gated child-app deploy
+
+## Tests
+
+`test/control/delivery.test.ts` drives the real engine, real git and real child processes with a
+fake LLM gateway:
+
+1. success;
+2. compile error fixed;
+3. test failure fixed;
+4. 429 backoff;
+5. outage turned into a durable resume;
+6. budget exhaustion;
+7. restart recovery;
+8. duplicate triggers;
+9. duplicate invocation;
+10. failed commit;
+11. failed acceptance giving a partial result;
+12. regression rolled back;
+13. durable retry;
+14. continuation across iterations;
+15. trivial-task prevention and restructure.
+
+There are also unit tests for the backoff formula, classification, the state machine,
+non-substantive diffs and pre-existing type errors. Run them with `npm test`.
+
+## Controlled end-to-end run (2026-12-05)
+
+The run used an isolated clone of this repository with no remote, a copy of the production
+database, the real child app, `npm`, `tsc` and `node --test`. Agent replies were scripted, so
+no gateway credits were spent.
+
+1. **Selection:** the restructure ranked Kanban, Habit tracker, Expense tracker and Settings at
+   value 75. The engine selected *Kanban board with drag-and-drop*.
+2. **Plan:** two milestones: *Board persistence and REST API* and *Kanban board page with drag and drop*.
+3. **Controlled failure:** attempt 1 called a repository method that doesn't exist. `tsc` reported
+   TS2339, so the result was VALIDATION_FAILED, then FAILURE_ANALYSIS, then a CORRECTION
+   ("fix the type errors listed").
+4. **Recovery:** attempt 2 fixed the call. The run also found a real bug: a resent insert-style
+   edit was applied twice. Edits are now idempotent (`applyEdits`).
+5. **Validation:** all ten checks passed:
+   - 98 meaningful source lines in 4 files;
+   - 5 new tests, taking the suite from 3 to 8 passing;
+   - `tsc` clean;
+   - no regression;
+   - review approved;
+   - 4/4 acceptance criteria.
+6. **Commit:** `feat(kanban-board-with-drag-and-dro): Board persistence and REST API` was merged
+   `--no-ff` into the clone's main branch. It touched 5 files with +167 lines.
+7. **Record:** the iteration, 19 transitions, both attempts and the verification report were stored.
+   Milestone 1 is `done`, milestone 2 is `pending`, and the feature stays `active` for the next iteration.
+
+The run took 14 s and made 4 scripted LLM requests.

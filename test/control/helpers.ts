@@ -49,12 +49,16 @@ export const quotaReply = (resetAt = new Date(Date.now() + 3_600_000).toISOStrin
 export class FakeGateway {
   requests = 0;
   queue: FakeReply[] = [];
+  /** Request bodies, in order (to check what an agent was told). */
+  bodies: string[] = [];
   private server: Server;
 
   constructor() {
     this.server = createServer((req, res) => {
-      req.resume();
+      let body = "";
+      req.on("data", (c) => { body += c; });
       req.on("end", () => {
+        this.bodies.push(body);
         this.requests++;
         const r = this.queue.shift() ?? okReply("{}");
         res.writeHead(r.status, { "content-type": "application/json" });
@@ -72,6 +76,6 @@ export class FakeGateway {
   }
 
   reply(...r: FakeReply[]) { this.queue.push(...r); }
-  reset() { this.requests = 0; this.queue = []; }
+  reset() { this.requests = 0; this.queue = []; this.bodies = []; }
   stop() { return new Promise<void>((r) => this.server.close(() => r())); }
 }

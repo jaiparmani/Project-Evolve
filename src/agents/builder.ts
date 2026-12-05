@@ -30,10 +30,14 @@ export function applyEdits(original: string, edits: Array<{ find: string; replac
   for (const e of edits) {
     if (!e || typeof e.find !== "string" || typeof e.replace !== "string" || !e.find) { skipped.push("(invalid edit)"); continue; }
     const find = e.find.replace(/\r\n/g, "\n");
+    const replace = e.replace.replace(/\r\n/g, "\n");
+    // A correction attempt often resends the whole change set on top of the
+    // previous attempt's work: an edit whose result is already there is done.
+    if (replace !== find && replace.length > 0 && content.includes(replace)) { applied++; continue; }
     const first = content.indexOf(find);
     if (first < 0) { skipped.push(`not found: ${find.slice(0, 60)}`); continue; }
     if (content.indexOf(find, first + 1) >= 0) { skipped.push(`ambiguous: ${find.slice(0, 60)}`); continue; }
-    content = content.slice(0, first) + e.replace + content.slice(first + find.length);
+    content = content.slice(0, first) + replace + content.slice(first + find.length);
     applied++;
   }
   return { content, applied, skipped };
@@ -57,11 +61,20 @@ export async function build(
     filesToCreate: string[];
     filesToModify: string[];
     filesToDelete: string[];
+    /** Feature delivery: the milestone's acceptance criteria and required tests. */
+    acceptanceCriteria?: string[];
+    testPlan?: string[];
+    testConvention?: string;
+    requireTests?: boolean;
   },
   previousAttempt?: {
     rejectionReason: string;
     feedback: string;
     attempt: number;
+    /** What to do differently (from the failure class). */
+    strategy?: string;
+    /** Earlier failed attempts on this milestone, so the same approach isn't repeated. */
+    history?: string[];
   }
 ): Promise<BuildResult> {
   log.info({ workDir, title: implementationPlan.title, retry: previousAttempt?.attempt }, "Starting build");
@@ -97,7 +110,13 @@ export async function build(
 Rejection reason: ${previousAttempt.rejectionReason}
 Reviewer feedback: ${previousAttempt.feedback}
 
+${previousAttempt.strategy ? `Corrective strategy: ${previousAttempt.strategy}\n` : ""}${previousAttempt.history?.length ? `Earlier failed attempts on this milestone (do NOT repeat these approaches):\n${previousAttempt.history.map((h) => `- ${h}`).join("\n")}\n` : ""}
 You MUST fix the issues described above. Do not repeat the same mistakes. Address each point from the reviewer feedback specifically.\n`
+    : "";
+  const acceptance = implementationPlan.acceptanceCriteria?.filter(Boolean) ?? [];
+  const testPlan = implementationPlan.testPlan?.filter(Boolean) ?? [];
+  const deliveryContext = implementationPlan.requireTests
+    ? `\nACCEPTANCE CRITERIA (all must be met by working code):\n${acceptance.map((a) => `- ${a}`).join("\n")}\n\nTESTS TO ADD (required):\n${testPlan.map((t) => `- ${t}`).join("\n")}\n${implementationPlan.testConvention ? `Test convention: ${implementationPlan.testConvention}\n` : ""}`
     : "";
 
   const prompt = `You are a senior developer implementing changes to an application.
@@ -112,7 +131,7 @@ ${implementationPlan.steps.map((s) => `${s.step}. ${s.description} (files: ${s.f
 Files to create: ${toCreate.join(", ") || "none"}
 Files to modify: ${toModify.join(", ") || "none"}
 Files to delete: ${(Array.isArray(implementationPlan.filesToDelete) ? implementationPlan.filesToDelete : []).join(", ") || "none"}
-
+${deliveryContext}
 EXISTING FILE CONTENTS:
 ${existingContext || "No existing files"}
 
@@ -143,7 +162,9 @@ CRITICAL RULES:
 - You may create several new files (pages, scripts, styles, API routes) and wire them together.
 - Preserve existing features unless the plan says to replace them.
 - Make sure the server can still start after your changes.
-- Do NOT create test files unless the plan specifically asks for tests.
+${implementationPlan.requireTests
+    ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
+    : "- Do NOT create test files unless the plan specifically asks for tests."}
 - Every file under "Files to create" MUST appear in "changes" with full content. Skipping one means the goal is not met.
 - The app is served as static files under /app/: link every new page or script from index.html (or the shared navigation) so users can reach it.`;
 

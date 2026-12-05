@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from "express";
-import { todoRepo } from "../repositories/todoRepository";
-import { Todo } from "../models/todo";
+import { todoRepo } from "../repositories/todoRepository.js";
+import { Todo } from "../models/todo.js";
 
 export const getTodos = (req: Request, res: Response) => {
   res.json(todoRepo.getAll());

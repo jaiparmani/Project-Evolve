@@ -48,11 +48,15 @@ test("a quota 429 is never retried, and the next call is refused without any HTT
   assert.equal(B.canSpend().ok, false);
 });
 
-test("a non-quota 429 opens the breaker after one request", async () => {
+test("a non-quota 429 is not retried in-call, is marked 429, and opens the breaker only after repeated failures", async () => {
   gw.reply(errorReply(429, { error: { message: "slow down" } }));
-  await assert.rejects(B.budgetedCall("plan", msgs), (e: any) => e.kind === "unavailable");
-  assert.equal(gw.requests, 1);
-  assert.equal(B.breakerStatus().view, "open");
+  await assert.rejects(B.budgetedCall("plan", msgs), (e: any) => e.kind === "unavailable" && e.httpStatus === 429);
+  assert.equal(gw.requests, 1, "never retried inside the call");
+  assert.equal(B.breakerStatus().view, "closed", "one rate limit is transient");
+  gw.reply(errorReply(429), errorReply(429));
+  await assert.rejects(B.budgetedCall("plan", msgs));
+  await assert.rejects(B.budgetedCall("plan", msgs));
+  assert.equal(B.breakerStatus().view, "open", "three in a row open the breaker");
 });
 
 test("a 5xx is retried once and then succeeds: two HTTP requests", async () => {

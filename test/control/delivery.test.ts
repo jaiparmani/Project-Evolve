@@ -1,0 +1,477 @@
+/**
+ * Orchestration tests for the feature-delivery engine. Everything real except
+ * the LLM: a temporary git repository with a small app, real worktrees,
+ * merges and reverts, real `node --test` runs, and a fake gateway serving
+ * scripted planner / engineer / reviewer replies (no credits are used).
+ */
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { setupEnv, FakeGateway, okReply, errorReply } from "./helpers.ts";
+
+setupEnv({ EVOLVE_BREAKER_FAILURES: "3", EVOLVE_MAX_REQUESTS_PER_CYCLE: "10", EVOLVE_MIN_SOURCE_LINES: "10" });
+const gw = new FakeGateway();
+
+let E: typeof import("../../src/delivery/engine.ts");
+let B: typeof import("../../src/delivery/backlog.ts");
+let R: typeof import("../../src/delivery/retry.ts");
+let S: typeof import("../../src/delivery/state.ts");
+let V: typeof import("../../src/delivery/verify.ts");
+let Budget: typeof import("../../src/llm/budget.ts");
+let sqlite: typeof import("../../src/db/index.ts").sqlite;
+
+// ---------- Fixture app in a git repo ----------
+
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf-8", env: GIT_ENV }).trim();
+
+function makeRepo(): { root: string; app: string } {
+  const root = mkdtempSync(join(tmpdir(), "evolve-repo-"));
+  const app = join(root, "app");
+  mkdirSync(join(app, "src"), { recursive: true });
+  mkdirSync(join(app, "test"), { recursive: true });
+  writeFileSync(join(root, ".gitignore"), "worktrees/\nnode_modules/\n");
+  writeFileSync(join(app, "package.json"), JSON.stringify({ name: "fx", type: "module", scripts: { test: "node --test \"test/**/*.test.mjs\"" } }, null, 2));
+  writeFileSync(join(app, "src", "notes.mjs"), "export function addNote(list, text) {\n  return [...list, { id: list.length + 1, text }];\n}\n");
+  writeFileSync(join(app, "test", "notes.test.mjs"), `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { addNote } from "../src/notes.mjs";\ntest("adds a note", () => { assert.equal(addNote([], "a").length, 1); });\n`);
+  git(root, "init", "-q", "-b", "main");
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "init");
+  return { root, app };
+}
+
+/** Real checks, fast: syntax check (stands in for tsc) + node --test. */
+async function fixtureChecks(dir: string) {
+  const files = existsSync(join(dir, "src")) ? execFileSync("ls", [join(dir, "src")], { encoding: "utf-8" }).split("\n").filter((f) => f.endsWith(".mjs")) : [];
+  let ts = { passed: true, ran: true, output: "ok" };
+  for (const f of files) {
+    try { execFileSync(process.execPath, ["--check", join(dir, "src", f)], { encoding: "utf-8", stdio: "pipe" }); }
+    catch (e: any) { ts = { passed: false, ran: true, output: `error TS1005: ${String(e.stderr || e.message).slice(0, 800)}` }; break; }
+  }
+  let testCheck: { passed: boolean; ran: boolean; output: string };
+  // Without NODE_TEST_CONTEXT: a nested runner would otherwise report to this one and exit 0.
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  try { testCheck = { passed: true, ran: true, output: execFileSync(process.execPath, ["--test", "test/**/*.test.mjs"], { cwd: dir, encoding: "utf-8", stdio: "pipe", env }) }; }
+  catch (e: any) { testCheck = { passed: false, ran: true, output: String(e.stdout || "") + String(e.stderr || "") }; }
+  return { typescriptCheck: ts, buildCheck: { passed: true, ran: false, output: "No build script" }, testCheck };
+}
+
+// ---------- Scripted agent replies ----------
+
+const ACCEPTANCE = ["Notes can be tagged and untagged", "Notes can be searched by tag"];
+const planReply = (milestones = 1) => okReply(JSON.stringify({
+  tooSmall: false,
+  scores: { userImpact: 8, productValue: 8, technicalSignificance: 6, completeness: 8, dependencies: 1, effortIterations: 2, risk: 3, roadmapRelevance: 8 },
+  milestones: Array.from({ length: milestones }, (_, i) => ({
+    title: i === 0 ? "Tag storage and search" : "Tag statistics",
+    description: i === 0 ? "Store tags per note and search notes by tag" : "Count notes per tag",
+    layers: ["backend", "testing"], subtasks: ["TagStore class", "search"],
+    acceptance: i === 0 ? ACCEPTANCE : ["Counts notes per tag"],
+    testPlan: ["tag, untag and search tests"],
+    files: { create: [i === 0 ? "src/tags.mjs" : "src/tagstats.mjs", i === 0 ? "test/tags.test.mjs" : "test/tagstats.test.mjs"], modify: [] },
+  })),
+}));
+
+const TAGS_SRC = `export function normaliseTag(tag) {
+  const t = String(tag || "").trim().toLowerCase();
+  if (!t) throw new Error("empty tag");
+  return t.replace(/\\s+/g, "-");
+}
+
+export class TagStore {
+  constructor() { this.byNote = new Map(); }
+  tag(noteId, tag) {
+    const t = normaliseTag(tag);
+    const set = this.byNote.get(noteId) ?? new Set();
+    set.add(t);
+    this.byNote.set(noteId, set);
+    return [...set];
+  }
+  untag(noteId, tag) {
+    const set = this.byNote.get(noteId);
+    if (!set) return [];
+    set.delete(normaliseTag(tag));
+    return [...set];
+  }
+  search(tag) {
+    const t = normaliseTag(tag);
+    return [...this.byNote.entries()].filter(([, s]) => s.has(t)).map(([id]) => id);
+  }
+}
+`;
+const TAGS_TEST = (expectSearch = "[1]") => `import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TagStore, normaliseTag } from "../src/tags.mjs";
+test("normalises tags", () => { assert.equal(normaliseTag(" Work Item "), "work-item"); });
+test("tags and untags a note", () => { const s = new TagStore(); s.tag(1, "a"); assert.deepEqual(s.untag(1, "a"), []); });
+test("searches notes by tag", () => { const s = new TagStore(); s.tag(1, "x"); s.tag(2, "y"); assert.deepEqual(s.search("x"), ${expectSearch}); });
+`;
+const implReply = (files: Record<string, string>) => okReply(JSON.stringify({
+  changes: Object.entries(files).map(([path, content]) => ({ action: existsSync(path) ? "modify" : "create", path, content })), summary: "implemented",
+}));
+const goodImpl = () => implReply({ "src/tags.mjs": TAGS_SRC, "test/tags.test.mjs": TAGS_TEST() });
+const reviewReply = (passed = [true, true], approved = true) => okReply(JSON.stringify({
+  approved, superficial: false, feedback: approved ? "Implements tagging with tests" : "Bug in search",
+  criteria: ACCEPTANCE.map((c, i) => ({ criterion: c, passed: passed[i] ?? true, evidence: "src/tags.mjs" })),
+}));
+
+// ---------- Harness ----------
+
+let repo: { root: string; app: string };
+let sleeps: number[] = [];
+function deps(extra: Partial<import("../../src/delivery/engine.ts").DeliveryDeps> = {}) {
+  return {
+    appDir: repo.app, runChecks: fixtureChecks, pushFiles: async () => ({ success: true }),
+    sleep: async (ms: number) => { sleeps.push(ms); }, rand: () => 0.5, now: Date.now,
+    verifyAfterMerge: true, autoDeploy: false, iterationMs: 45 * 60_000, ...extra,
+  };
+}
+
+function newFeature(title = "Note tagging with tag search") {
+  return B.createFeature({ title, description: "Let users tag notes and find notes by tag, with persistence and tests.", source: "user" });
+}
+
+before(async () => {
+  await gw.start();
+  ({ sqlite } = await import("../../src/db/index.ts"));
+  E = await import("../../src/delivery/engine.ts");
+  B = await import("../../src/delivery/backlog.ts");
+  R = await import("../../src/delivery/retry.ts");
+  S = await import("../../src/delivery/state.ts");
+  V = await import("../../src/delivery/verify.ts");
+  Budget = await import("../../src/llm/budget.ts");
+});
+after(() => gw.stop());
+
+beforeEach(() => {
+  gw.reset();
+  sleeps = [];
+  delete process.env.EVOLVE_RETRY_MAX_ATTEMPTS;
+  Budget.closeBreaker("test");
+  sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM delivery_iterations; DELETE FROM delivery_transitions; DELETE FROM delivery_attempts; DELETE FROM retry_schedule; DELETE FROM llm_calls; DELETE FROM system_config WHERE key IN ('budget_policy', 'operating_mode');");
+  repo = makeRepo();
+});
+
+const states = (id: string) => (S.transitions(id) as Array<{ to_state: string }>).map((t) => t.to_state);
+const mainHas = (path: string) => existsSync(join(repo.app, path));
+
+// ---------- 1. Success ----------
+
+test("1. a feature milestone is implemented, verified on the real diff, committed and merged", async () => {
+  const f = newFeature();
+  gw.reply(planReply(), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.ok(mainHas("src/tags.mjs") && mainHas("test/tags.test.mjs"), "merged into the main checkout");
+  assert.match(git(repo.root, "log", "--oneline", "-3"), /Tag storage and search/);
+  const checks = Object.fromEntries(r.report!.checks.map((c) => [c.id, c.passed]));
+  for (const id of ["code_changes", "relevant", "tests_added", "tests_pass", "build", "no_regression", "reviewed", "acceptance", "committed", "persisted"]) assert.equal(checks[id], true, id);
+  assert.equal(r.report!.diff.testCasesAdded, 3);
+  assert.deepEqual(states(r.iterationId), ["QUEUED", "FEATURE_SELECTED", "FEATURE_PLANNED", "MILESTONE_SELECTED", "IMPLEMENTATION_STARTED", "IMPLEMENTATION_COMPLETED", "TESTING", "CODE_REVIEW", "ACCEPTANCE_CHECK", "COMMIT", "ITERATION_SUCCEEDED"]);
+  assert.equal(B.getFeature(f.id)!.status, "completed");
+  assert.equal(gw.requests, 3, "plan + implement + review");
+  assert.ok(!git(repo.root, "worktree", "list").includes("worktrees/it-"), "worktree removed");
+});
+
+// ---------- 2. Compilation failure → correction ----------
+
+test("2. a compilation failure is diagnosed and corrected before success", async () => {
+  newFeature();
+  gw.reply(planReply(), implReply({ "src/tags.mjs": TAGS_SRC.replace("return [...set];\n  }\n  untag", "return [...set;\n  }\n  untag"), "test/tags.test.mjs": TAGS_TEST() }), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  const s = states(r.iterationId);
+  assert.ok(s.includes("VALIDATION_FAILED") && s.includes("FAILURE_ANALYSIS") && s.includes("CORRECTION") && s.includes("RETRY"));
+  const failed = sqlite.prepare("SELECT failure_class, error, strategy FROM delivery_attempts WHERE iteration_id = ? AND status = 'failed'").get(r.iterationId) as any;
+  assert.equal(failed.failure_class, "correctable");
+  assert.match(failed.error, /^compile:/);
+  assert.match(gw.bodies[2], /Corrective strategy: Fix the type and syntax errors/, "the engineer is told the error and the strategy");
+});
+
+// ---------- 3. Test failure → correction ----------
+
+test("3. a failing test is fixed by a corrective change, not by retrying blindly", async () => {
+  newFeature();
+  gw.reply(planReply(), implReply({ "src/tags.mjs": TAGS_SRC, "test/tags.test.mjs": TAGS_TEST("[2]") }), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  const failed = sqlite.prepare("SELECT error FROM delivery_attempts WHERE iteration_id = ? AND status = 'failed'").get(r.iterationId) as any;
+  assert.match(failed.error, /^tests:/);
+  assert.match(gw.bodies[2], /Make the failing tests pass by fixing the implementation/);
+  assert.equal(gw.requests, 4, "the review is only paid for once the gates pass");
+});
+
+// ---------- 4. Transient 429 → backoff → recovery ----------
+
+test("4. a 429 from the gateway backs off with full jitter and then recovers", async () => {
+  newFeature();
+  gw.reply(planReply(), errorReply(429, { error: { message: "slow down" } }), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.deepEqual(sleeps, [15_000], "random(0, min(15min, 30s × 2^0)) with rand=0.5");
+  assert.ok(states(r.iterationId).includes("RETRY"));
+  const it = sqlite.prepare("SELECT recovered FROM delivery_iterations WHERE id = ?").get(r.iterationId) as any;
+  assert.ok(it.recovered >= 1);
+});
+
+// ---------- 5. Gateway outage across retries ----------
+
+test("5. a gateway outage backs off, opens the breaker, and schedules a durable resume instead of looping", async () => {
+  newFeature();
+  gw.reply(planReply(), errorReply(503), errorReply(503), errorReply(503), errorReply(503), errorReply(503));
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "RETRYING", r.error);
+  assert.equal(sleeps.length, 1, "one in-iteration backoff before the breaker opened");
+  assert.equal(Budget.breakerStatus().view, "open");
+  const retry = R.nextRetry();
+  assert.ok(retry && retry.status === "pending" && Date.parse(retry.due_at) > Date.now(), "resume is scheduled durably for after the cooldown");
+  assert.ok(gw.requests <= 4, `bounded HTTP requests (${gw.requests})`);
+  assert.ok(!mainHas("src/tags.mjs"), "nothing merged");
+});
+
+// ---------- 6. Budget exhaustion ----------
+
+test("6. running out of budget mid-milestone stops without claiming success and keeps the work", async () => {
+  const f = newFeature();
+  Budget.setPolicy({ maxCallsPerIteration: 3 });
+  gw.reply(planReply(), implReply({ "src/tags.mjs": TAGS_SRC, "test/tags.test.mjs": TAGS_TEST("[2]") }));
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "BUDGET_EXHAUSTED", r.error);
+  const m = B.getMilestones(f.id)[0];
+  assert.notEqual(m.status, "done");
+  assert.ok(m.partial_patch && m.partial_patch.includes("TagStore"), "partial work saved for the next iteration");
+  assert.ok(!mainHas("src/tags.mjs"));
+});
+
+// ---------- 7. Restart during implementation ----------
+
+test("7. a restart mid-implementation is recovered: the iteration closes and the same milestone resumes", async () => {
+  const f = newFeature();
+  gw.reply(planReply());
+  // First run: the engineer "crashes the process" (never returns); simulate by recording state and stopping.
+  const crashed = E.runDelivery("test", deps({ implement: () => new Promise(() => {}) as never }));
+  await new Promise((r) => setTimeout(r, 1500));
+  const live = sqlite.prepare("SELECT id, state, milestone_id FROM delivery_iterations ORDER BY started_at DESC LIMIT 1").get() as any;
+  assert.equal(live.state, "IMPLEMENTATION_STARTED");
+  void crashed; // the promise is abandoned, as a dead process would abandon it
+  // "Reboot":
+  assert.equal(E.recoverDelivery(), 1);
+  assert.equal(S.currentState(live.id), "CANCELLED");
+  gw.reply(goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.equal(r.milestoneId, live.milestone_id, "the interrupted milestone resumed");
+  assert.equal(gw.requests, 3, "no replanning after the restart (plan once + implement + review)");
+  assert.equal(B.getFeature(f.id)!.status, "completed");
+});
+
+// ---------- 8. Duplicate scheduler triggers ----------
+
+test("8. duplicate hourly triggers for the same slot run once", async () => {
+  const Sch = await import("../../src/core/scheduler.ts");
+  let runs = 0;
+  Sch.startScheduler(async () => { runs++; return { status: "no_work" }; });
+  Sch.setSchedulerSettings({ enabled: true });
+  const [a, b] = await Promise.all([Sch.runIteration("external"), Sch.runIteration("schedule")]);
+  assert.equal(runs, 1);
+  assert.deepEqual([a.status, b.status].sort(), ["duplicate", "ran"]);
+  Sch.setSchedulerSettings({ enabled: false });
+  Sch.stopScheduler();
+});
+
+// ---------- 9. Duplicate agent invocation ----------
+
+test("9. the same agent operation cannot run twice, and a busy milestone is not taken by a second iteration", async () => {
+  const f = newFeature();
+  gw.reply(planReply());
+  B.saveMilestones(f.id, [{ title: "M", description: "d", layers: [], subtasks: [], acceptance: ACCEPTANCE, testPlan: ["t"], files: { create: ["src/tags.mjs"], modify: [] } }]);
+  const m = B.getMilestones(f.id)[0];
+  E.startAttempt("it-a", m.id, 1, "implement");
+  assert.throws(() => E.startAttempt("it-b", m.id, 1, "implement"), (e: Error) => e.name === "DuplicateInvocation");
+  // A live iteration holds the milestone:
+  S.createIteration("other", "test");
+  sqlite.prepare("UPDATE delivery_iterations SET state = 'IMPLEMENTATION_STARTED', milestone_id = ? WHERE id = 'other'").run(m.id);
+  B.setFeatureStatus(f.id, "active");
+  gw.reset();
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "CANCELLED");
+  assert.equal(gw.requests, 0, "no LLM call was made");
+});
+
+// ---------- 10. Failed git commit ----------
+
+test("10. a failed commit fails the iteration, keeps the branch and the patch, and merges nothing", async () => {
+  const f = newFeature();
+  gw.reply(planReply(), goodImpl(), reviewReply());
+  const failingGit = { ...E.realGit, commit: () => { throw new Error("fatal: unable to write new index file"); } };
+  const r = await E.runDelivery("test", deps({ git: failingGit }));
+  assert.equal(r.status, "FAILED");
+  assert.match(r.error!, /Commit failed/);
+  assert.ok(git(repo.root, "branch", "--list", "evolve/*").length > 0, "branch preserved");
+  const m = B.getMilestones(f.id)[0];
+  assert.ok(m.partial_patch?.includes("TagStore"));
+  assert.notEqual(m.status, "done");
+  assert.ok(!mainHas("src/tags.mjs"));
+});
+
+// ---------- 11. Failed acceptance validation ----------
+
+test("11. unmet acceptance criteria are never reported as success: partial progress is recorded", async () => {
+  process.env.EVOLVE_RETRY_MAX_ATTEMPTS = "2";
+  const f = newFeature();
+  gw.reply(planReply(), goodImpl(), reviewReply([true, false]), goodImpl(), reviewReply([true, false]));
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "PARTIALLY_SUCCEEDED", r.error);
+  const m = B.getMilestones(f.id)[0];
+  assert.equal(m.status, "partial");
+  assert.match(m.progress_notes!, /1\/2 acceptance criteria met/);
+  assert.ok(!mainHas("src/tags.mjs"), "not merged");
+  assert.notEqual(B.getFeature(f.id)!.status, "completed");
+});
+
+// ---------- 12. Rollback after regression ----------
+
+test("12. a regression found after merging is rolled back", async () => {
+  newFeature();
+  gw.reply(planReply(), goodImpl(), reviewReply());
+  const checks = async (dir: string) => {
+    const c = await fixtureChecks(dir);
+    if (dir === repo.app) return { ...c, testCheck: { passed: false, ran: true, output: "not ok 1 - integration\n# tests 4\n# pass 3\n# fail 1" } };
+    return c;
+  };
+  const r = await E.runDelivery("test", deps({ runChecks: checks }));
+  assert.equal(r.status, "FAILED");
+  assert.match(r.error!, /rolled back/);
+  assert.ok(!mainHas("src/tags.mjs"), "the merge was reverted");
+  assert.match(git(repo.root, "log", "-1", "--format=%s"), /^Revert/);
+  const it = sqlite.prepare("SELECT regression FROM delivery_iterations WHERE id = ?").get(r.iterationId) as any;
+  assert.equal(it.regression, 1);
+});
+
+// ---------- 13. Durable retry survives and resumes ----------
+
+test("13. a scheduled retry is persisted, not run early, and resumes the same feature when due", async () => {
+  const f = newFeature();
+  gw.reply(planReply());
+  B.saveMilestones(f.id, [{ title: "Tag storage and search", description: "d", layers: [], subtasks: [], acceptance: ACCEPTANCE, testPlan: ["t"], files: { create: ["src/tags.mjs"], modify: [] } }]);
+  newFeature("Habit tracker with streaks and a yearly heatmap"); // a competing feature
+  gw.reset();
+  const due = Date.now() + 10 * 60_000;
+  R.scheduleRetry({ featureId: f.id, milestoneId: B.getMilestones(f.id)[0].id, operation: "implement", failureClass: "transient", attempt: 1, delayMs: 10 * 60_000, error: "503" });
+  assert.equal(R.dueRetry(), null, "not due yet");
+  gw.reply(goodImpl(), reviewReply());
+  const r = await E.runDelivery("retry", deps({ now: () => due + 1000 }));
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.equal(r.featureId, f.id, "resumed the retried feature, not the competing one");
+  assert.equal(R.nextRetry(), null, "the retry was consumed once");
+});
+
+// ---------- 14. Multi-iteration feature ----------
+
+test("14. a feature continues across iterations without replanning", async () => {
+  const f = newFeature();
+  newFeature("Habit tracker with streaks and a yearly heatmap");
+  gw.reply(planReply(2), goodImpl(), reviewReply());
+  const r1 = await E.runDelivery("test", deps());
+  assert.equal(r1.status, "SUCCEEDED", r1.error);
+  assert.equal(B.getFeature(f.id)!.status, "active", "still active with a milestone left");
+  gw.reset();
+  const STATS = `import { TagStore } from "./tags.mjs";\nexport function countByTag(store) {\n  const counts = new Map();\n  for (const set of store.byNote.values()) {\n    for (const t of set) {\n      counts.set(t, (counts.get(t) ?? 0) + 1);\n    }\n  }\n  return Object.fromEntries([...counts.entries()].sort());\n}\nexport function topTag(store) {\n  const c = countByTag(store);\n  const entries = Object.entries(c);\n  if (!entries.length) return null;\n  return entries.sort((a, b) => b[1] - a[1])[0][0];\n}\nexport { TagStore };\n`;
+  const STATS_TEST = `import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { TagStore, countByTag, topTag } from "../src/tagstats.mjs";\ntest("counts notes per tag", () => { const s = new TagStore(); s.tag(1, "a"); s.tag(2, "a"); assert.deepEqual(countByTag(s), { a: 2 }); });\ntest("top tag", () => { const s = new TagStore(); s.tag(1, "b"); assert.equal(topTag(s), "b"); });\n`;
+  gw.reply(implReply({ "src/tagstats.mjs": STATS, "test/tagstats.test.mjs": STATS_TEST }),
+    okReply(JSON.stringify({ approved: true, superficial: false, feedback: "ok", criteria: [{ criterion: "Counts notes per tag", passed: true, evidence: "countByTag" }] })));
+  const r2 = await E.runDelivery("test", deps());
+  assert.equal(r2.status, "SUCCEEDED", r2.error);
+  assert.equal(r2.featureId, f.id, "did not switch to the other feature");
+  assert.equal(gw.requests, 2, "no planning call in the second iteration");
+  assert.equal(B.getFeature(f.id)!.status, "completed");
+  assert.ok(mainHas("src/tagstats.mjs"));
+});
+
+// ---------- 15. Trivial items are never selected as features ----------
+
+test("15. trivial backlog items are not selected as features; they are consolidated", () => {
+  B.createFeature({ title: "Configure ESLint", description: "Add eslint", source: "system" });
+  B.createFeature({ title: "Add ARIA labels", description: "aria", source: "system" });
+  assert.equal(B.selectFeature("optimisation"), null, "nothing substantial to select");
+  const habit = B.createFeature({ title: "Habit tracker with streaks and a yearly heatmap", description: "Track daily habits with streak counting, a yearly heatmap and persistence.", source: "user" });
+  assert.equal(B.selectFeature("feature")!.feature.id, habit.id);
+
+  // Restructuring old ideas: duplicates collapse, trivial items join one coherent feature, nothing is deleted.
+  sqlite.exec("DELETE FROM features");
+  const proj = (sqlite.prepare("SELECT id FROM projects LIMIT 1").get() as any)?.id ?? (sqlite.prepare("INSERT INTO projects (id, name, description, app_dir, identity, created_at, updated_at) VALUES ('p', 'p', 'p', '.', 'p', 'x', 'x') RETURNING id").get() as any).id;
+  const ins = sqlite.prepare("INSERT INTO ideas (id, project_id, title, description, category, status, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const t = new Date().toISOString();
+  ins.run("i1", proj, "Configure ESLint Linting Pipeline", "lint", "architecture", "failed", "system", t);
+  ins.run("i2", proj, "Add ESLint Configuration and NPM Script", "lint", "architecture", "failed", "system", t);
+  ins.run("i3", proj, "Set Up ESLint and Prettier", "lint", "architecture", "queued", "system", t);
+  ins.run("i4", proj, "Kanban board with drag-and-drop", "Columns, cards, drag and drop between columns, saved in local storage.", "feature", "queued", "user", t);
+  ins.run("i5", proj, "Kanban board with drag and drop", "duplicate", "feature", "queued", "system", t);
+  ins.run("i6", proj, "Polish visual design and UX", "never queued AI suggestion", "polish", "proposed", "system", t);
+  const r = B.restructureBacklog();
+  assert.equal(r.ideasLinked, 5, "queued/failed items are folded; the never-queued AI suggestion is not");
+  assert.equal((sqlite.prepare("SELECT feature_id FROM ideas WHERE id = 'i6'").get() as any).feature_id, null, "kept as history");
+  const feats = B.listFeatures();
+  assert.equal(feats.filter((x) => /kanban/i.test(x.title)).length, 1, "duplicates collapse into one feature");
+  const tooling = feats.find((x) => x.epic === "bucket:tooling")!;
+  assert.ok(tooling && tooling.kind === "reliability", "lint items consolidated into one quality-gates feature");
+  assert.equal((sqlite.prepare("SELECT count(*) AS n FROM ideas WHERE id IN ('i1','i2','i3','i4','i5','i6')").get() as any).n, 6, "no idea deleted");
+  assert.equal(B.selectFeature("feature")!.feature.title.toLowerCase().includes("kanban"), true, "feature mode picks the real feature, not tooling");
+  assert.equal(B.restructureBacklog().ideasLinked, 0, "idempotent");
+});
+
+// ---------- Units: backoff, classification, state machine, diff analysis ----------
+
+test("backoff is random(0, min(max, initial × 2^attempt)) and capped at 15 minutes", () => {
+  const p = R.retryPolicy("transient");
+  assert.deepEqual([p.initialDelayMs, p.multiplier, p.maxDelayMs, p.maxAttempts], [30_000, 2, 900_000, 4]);
+  assert.equal(R.backoffDelay(0, p, () => 0.999999), 29_999);
+  assert.equal(R.backoffDelay(3, p, () => 1), 240_000);
+  assert.equal(R.backoffDelay(10, p, () => 1), 900_000);
+  assert.equal(R.backoffDelay(2, p, () => 0), 0);
+});
+
+test("failures are classified into transient, correctable and non-retryable", () => {
+  const { LLMCallError } = Budget;
+  assert.equal(R.classifyFailure(new LLMCallError("x", "unavailable", "global", null, 429)).failureClass, "transient");
+  assert.equal(R.classifyFailure(new LLMCallError("x", "unavailable", "global", null, 502)).code, "gateway_5xx");
+  assert.equal(R.classifyFailure(new LLMCallError("x", "unavailable", "global", null, 401)).failureClass, "non_retryable");
+  assert.equal(R.classifyFailure(new LLMCallError("x", "budget", "iteration")).code, "budget");
+  assert.equal(R.classifyFailure(new Error("SQLITE_BUSY: database is locked")).code, "db_busy");
+  assert.equal(R.classifyFailure(new Error("GITHUB_TOKEN not set")).failureClass, "non_retryable");
+  assert.equal(R.classifyFailure(new Error("Cannot read properties of undefined")).failureClass, "correctable");
+});
+
+test("the state machine refuses invalid transitions", () => {
+  S.createIteration("sm", "test");
+  assert.throws(() => S.transition("sm", "COMMIT"), (e: Error) => e.name === "InvalidTransition");
+  S.transition("sm", "FEATURE_SELECTED");
+  S.transition("sm", "NO_WORK");
+  assert.throws(() => S.transition("sm", "FEATURE_SELECTED"), /Invalid/);
+});
+
+test("docs, lockfiles, styles and whitespace-only edits are not substantive", () => {
+  writeFileSync(join(repo.app, "README.md"), "# Lots of docs\n".repeat(50));
+  writeFileSync(join(repo.app, "package-lock.json"), "{}\n".repeat(50));
+  writeFileSync(join(repo.app, "src", "notes.mjs"), readFileSync(join(repo.app, "src", "notes.mjs"), "utf-8").replace(/\n/g, "\n\n  "));
+  const d = V.analyseDiff(repo.app, git(repo.root, "rev-parse", "HEAD"));
+  assert.equal(d.substantive, false);
+  assert.equal(d.sourceLines, 0, "whitespace-only source edits count as nothing");
+  assert.deepEqual(d.files.map((f) => f.kind).sort(), ["docs", "lockfile"]);
+});
+
+test("pre-existing type errors don't block a change; new ones do", () => {
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["src/a.ts"], testFiles: ["test/a.test.mjs"], testCasesAdded: 2, substantive: true, patch: "+feature tagging search" };
+  const ok = { passed: true, ran: true, output: "# tests 3\n# pass 3\n# fail 0" };
+  const old = "src/x.ts(1,1): error TS7016: Could not find a declaration file for module 'express'.";
+  const base = { typescriptCheck: { passed: false, ran: true, output: old }, buildCheck: ok, testCheck: { passed: true, ran: true, output: "# tests 1\n# pass 1\n# fail 0" } };
+  const same = V.verifyChange({ diff, checks: { ...base, testCheck: ok }, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature tagging search"] });
+  assert.equal(same.checks.find((c) => c.id === "build")!.passed, true);
+  const worse = V.verifyChange({ diff, checks: { ...base, testCheck: ok, typescriptCheck: { passed: false, ran: true, output: `${old}\nsrc/a.ts(3,5): error TS2339: Property 'moveCard' does not exist.` } }, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature tagging search"] });
+  assert.equal(worse.failure?.code, "compile");
+  assert.match(worse.failure!.message, /moveCard/);
+  assert.doesNotMatch(worse.failure!.message, /TS7016/, "only the new error is reported to the engineer");
+});

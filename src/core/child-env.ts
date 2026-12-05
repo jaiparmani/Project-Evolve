@@ -11,6 +11,8 @@ export function childEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv 
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k)) continue;
+    // A test runner context would make the child's `node --test` report to us and exit 0.
+    if (k === "NODE_TEST_CONTEXT") continue;
     env[k] = v;
   }
   return { ...env, ...extra };

@@ -17,10 +17,11 @@ import { childLogger } from "./logger.js";
 import { acquireLock, releaseLock, renewLock, lockStatus, ITERATION_LOCK } from "./lock.js";
 import { canSpend } from "../llm/budget.js";
 import { getOperatingMode } from "./modes.js";
+import { dueRetry, nextRetry } from "../delivery/retry.js";
 
 const log = childLogger("scheduler");
 
-export type Trigger = "schedule" | "external" | "manual";
+export type Trigger = "schedule" | "external" | "manual" | "retry";
 
 export interface RunResult { cycleId?: string; status?: string; error?: string }
 export type Runner = () => Promise<RunResult | void>;
@@ -123,6 +124,9 @@ function arm() {
   if (!s.enabled) return;
   let next = getNextRunAt();
   if (next === null) { next = nextSlotStart(Date.now(), s.intervalMinutes); setNextRunAt(next); }
+  // A durable retry (delivery engine) wakes the scheduler before the next slot.
+  const retry = nextRetry();
+  if (retry) next = Math.min(next, Math.max(Date.parse(retry.due_at), Date.now() + 5_000));
   // A slot missed while the process was down runs once, shortly after boot; never more.
   const delay = Math.max(next - Date.now(), 5_000);
   timer = setTimeout(onTimer, Math.min(delay, 2_147_000_000));
@@ -161,7 +165,10 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
   if (!runner) throw new Error("Scheduler has no runner");
   const settings = getSchedulerSettings();
   const now = Date.now();
-  const slot = trigger === "manual" ? `manual:${new Date(now).toISOString()}` : slotKey(now, settings.intervalMinutes);
+  // A due retry gets its own key, so it runs even when this slot was used,
+  // and still only once (the key is the primary key).
+  const retry = trigger !== "manual" ? dueRetry(now) : null;
+  const slot = trigger === "manual" ? `manual:${new Date(now).toISOString()}` : retry ? `retry:${retry.id}` : slotKey(now, settings.intervalMinutes);
 
   // Claim the slot first: a second trigger for the same slot stops here.
   const claimed = sqlite.prepare("INSERT OR IGNORE INTO scheduler_runs (slot_key, trigger, status, started_at) VALUES (?, ?, 'checking', ?)")
@@ -196,7 +203,7 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
   log.info({ slot, trigger }, "Iteration starting");
   try {
     const result = (await runner()) || {};
-    const label = result.status === "completed" ? "succeeded" : result.status === "no_work" ? "no_work" : "failed";
+    const label = result.status === "completed" ? "succeeded" : result.status === "no_work" ? "no_work" : result.status === "partial" ? "partial" : "failed";
     finish(slot, label, result.error ? String(result.error).slice(0, 500) : result.status ?? null, result.cycleId ?? null);
     return { slotKey: slot, status: "ran", result };
   } catch (e) {

@@ -87,6 +87,11 @@ async function boot() {
       const abandoned = recoverAbandonedRuns();
       const { recoverOpenSteps } = await import("../core/steps.js");
       recoverOpenSteps();
+      // Feature delivery: close iterations a dead process left mid-flight and
+      // schedule an immediate resume of their milestone (attempts are kept).
+      const { recoverDelivery } = await import("../delivery/engine.js");
+      const resumed = recoverDelivery();
+      if (resumed) log.info({ resumed }, "Interrupted delivery iterations will resume on the next tick");
       log.info({ abandonedRuns: abandoned }, "Cleaned up orphaned running cycles");
     } catch (e) { log.warn({ error: (e as Error).message }, "Failed to clean up orphaned cycles"); }
   } else {
@@ -108,6 +113,14 @@ async function boot() {
     await recoverInterrupted();
     await reopenUnverifiedShipped();
     await importRoadmap();
+    // Fold the idea backlog into features (idempotent; ideas are never deleted).
+    const { restructureBacklog } = await import("../delivery/backlog.js");
+    const r = restructureBacklog();
+    if (r.featuresCreated || r.ideasLinked) {
+      log.info(r, "Backlog restructured into features");
+      const { scheduleBackup } = await import("../db/persist.js");
+      scheduleBackup(60_000, "after restructuring the backlog");
+    }
   } catch (e) { log.warn({ error: (e as Error).message }, "Failed to recover idea queue"); }
 
   // No loop is started on boot any more. The scheduler runs one iteration per

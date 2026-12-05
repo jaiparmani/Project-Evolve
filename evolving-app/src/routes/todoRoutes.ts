@@ -5,7 +5,7 @@ import {
   createTodo,
   updateTodo,
   deleteTodo
-} from "../controllers/todoController";
+} from "../controllers/todoController.js";
 
 const router = Router();
 

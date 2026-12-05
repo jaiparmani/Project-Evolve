@@ -299,3 +299,63 @@ Set goalMet to false whenever any acceptance criterion is not met; list each one
     reviewSkipped: false,
   };
 }
+
+/**
+ * Reviewer for feature delivery: reads the ACTUAL git diff (not a summary)
+ * and judges each acceptance criterion with evidence. Only called once the
+ * deterministic gates passed, so it never spends a call on broken code.
+ * Unreadable output is a rejection, never an approval.
+ */
+export async function reviewDelivery(input: {
+  feature: { title: string; description: string };
+  milestone: { title: string; description: string };
+  acceptance: string[];
+  patch: string;
+  gates: string[];
+}): Promise<{ approved: boolean; superficial: boolean; feedback: string; criteria: Array<{ criterion: string; passed: boolean; evidence: string }> }> {
+  const patch = input.patch.length > 16_000 ? input.patch.slice(0, 16_000) + "\n… (diff truncated)" : input.patch;
+  const prompt = `You review an autonomous engineer's change before it is merged.
+
+FEATURE: ${input.feature.title}
+${input.feature.description.slice(0, 800)}
+
+MILESTONE: ${input.milestone.title}
+${input.milestone.description.slice(0, 800)}
+
+ACCEPTANCE CRITERIA (judge each one against the diff):
+${input.acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}
+
+AUTOMATED GATES (already passed):
+${input.gates.map((g) => `- ${g}`).join("\n")}
+
+GIT DIFF:
+${patch}
+
+Return JSON:
+{
+  "approved": true/false,
+  "superficial": true/false,
+  "feedback": "specific, cites file and code",
+  "criteria": [ { "criterion": "<copied exactly>", "passed": true/false, "evidence": "file:line or code that proves it, or what is missing" } ]
+}
+
+Rules:
+- A criterion passes only if the diff contains code that implements it (and ideally a test that checks it). Claims in comments do not count.
+- superficial = true if the change only pretends to deliver (stubs, TODOs, hard-coded fake data, UI with no behaviour, tests that assert nothing meaningful).
+- Reject (approved=false) for a clear bug, removed functionality, or a security hole; cite the code.
+- Do not reject for style preferences.`;
+  try {
+    const r = await chatForTask("review", [
+      { role: "system", content: "You are a strict, evidence-based code reviewer. Reply with ONLY valid JSON." },
+      { role: "user", content: prompt },
+    ], { jsonMode: true });
+    const d = (r as { data: Record<string, unknown> }).data;
+    const criteria = Array.isArray(d.criteria) ? (d.criteria as Array<Record<string, unknown>>).map((c) => ({
+      criterion: String(c.criterion ?? ""), passed: c.passed === true, evidence: String(c.evidence ?? "").slice(0, 400),
+    })) : [];
+    return { approved: d.approved === true, superficial: d.superficial === true, feedback: String(d.feedback ?? "").slice(0, 2000), criteria };
+  } catch (e) {
+    rethrowIfLLMStop(e);
+    return { approved: false, superficial: false, feedback: "The reviewer's response could not be read, so the change was not approved.", criteria: [] };
+  }
+}

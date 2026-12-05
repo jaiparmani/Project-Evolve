@@ -1,0 +1,343 @@
+/**
+ * The feature backlog: strategic objectives → features → milestones.
+ *
+ * Selection is deterministic (no LLM): keep working on the active feature
+ * until it is done or blocked; otherwise take the highest-value selectable
+ * feature that the operating mode allows. Trivial items are never selected as
+ * features; restructureBacklog() folds them into coherent features (or keeps
+ * them as subtasks), without deleting any historical idea.
+ */
+import { nanoid } from "nanoid";
+import { sqlite } from "../db/index.js";
+import { getOperatingMode, eligibleInMode, kindOf, type Kind } from "../core/modes.js";
+import { estimateScores, isTrivial, mergeScores, selectable, sizeOf, valueScore, type FeatureScores, type FeatureSize } from "./sizing.js";
+
+export type FeatureStatus = "proposed" | "planned" | "active" | "completed" | "blocked" | "deferred" | "superseded";
+export type MilestoneStatus = "pending" | "in_progress" | "partial" | "done" | "blocked";
+
+export interface FeatureRow {
+  id: string; objective_id: string | null; epic: string | null; title: string; description: string; kind: Kind;
+  status: FeatureStatus; size: FeatureSize | null; value_score: number; scores: string | null; acceptance: string | null;
+  dependencies: string | null; estimated_iterations: number | null; estimated_calls: number | null; source: string;
+  source_idea_ids: string | null; blocked_reason: string | null; failures: number;
+  created_at: string; updated_at: string | null; started_at: string | null; completed_at: string | null;
+}
+
+export interface MilestoneRow {
+  id: string; feature_id: string; seq: number; title: string; description: string | null;
+  layers: string | null; subtasks: string | null; acceptance: string | null; test_plan: string | null; files: string | null;
+  status: MilestoneStatus; attempts: number; partial_patch: string | null; progress_notes: string | null; last_error: string | null;
+  delivered_iteration_id: string | null; commit_sha: string | null; created_at: string; updated_at: string | null; completed_at: string | null;
+}
+
+export interface MilestoneSpec {
+  title: string;
+  description: string;
+  /** backend / frontend / integration / testing / acceptance */
+  layers: string[];
+  subtasks: string[];
+  acceptance: string[];
+  testPlan: string[];
+  files: { create: string[]; modify: string[] };
+}
+
+/** A milestone that has failed this many attempts (across iterations) is blocked. */
+export const MAX_MILESTONE_ATTEMPTS = 8;
+/** A feature whose milestones were blocked this many times is blocked. */
+export const MAX_FEATURE_FAILURES = 3;
+
+const now = () => new Date().toISOString();
+export const parseJson = <T>(raw: string | null | undefined, fallback: T): T => {
+  if (!raw) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+};
+
+// ---------- Objectives ----------
+
+export function ensureObjective(title: string, description = ""): string {
+  const found = sqlite.prepare("SELECT id FROM objectives WHERE title = ?").get(title) as { id: string } | undefined;
+  if (found) return found.id;
+  const id = nanoid();
+  sqlite.prepare("INSERT INTO objectives (id, title, description, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)").run(id, title, description, now(), now());
+  return id;
+}
+
+// ---------- Features ----------
+
+export interface NewFeature {
+  title: string;
+  description: string;
+  kind?: Kind;
+  epic?: string | null;
+  objectiveId?: string | null;
+  source?: string;
+  sourceIdeaIds?: string[];
+  acceptance?: string[];
+  dependencies?: string[];
+  scores?: Partial<FeatureScores>;
+}
+
+export function normTitle(t: string): string {
+  return t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\b(the|a|an|and|with|for|to|of|in)\b/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function findFeatureByTitle(title: string): FeatureRow | null {
+  const key = normTitle(title);
+  const rows = sqlite.prepare("SELECT * FROM features WHERE status != 'superseded'").all() as FeatureRow[];
+  return rows.find((r) => normTitle(r.title) === key) ?? null;
+}
+
+export function createFeature(f: NewFeature): FeatureRow {
+  const dup = findFeatureByTitle(f.title);
+  if (dup) return dup;
+  const input = { title: f.title, description: f.description, source: f.source, sourceItems: f.sourceIdeaIds?.length };
+  const scores = mergeScores(estimateScores(input), f.scores);
+  const size = sizeOf(input, scores);
+  const id = nanoid();
+  sqlite.prepare(
+    `INSERT INTO features (id, objective_id, epic, title, description, kind, status, size, value_score, scores, acceptance, dependencies,
+       estimated_iterations, estimated_calls, source, source_idea_ids, failures, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+  ).run(
+    id, f.objectiveId ?? null, f.epic ?? null, f.title.slice(0, 200), f.description, f.kind ?? "feature", size, valueScore(scores),
+    JSON.stringify(scores), JSON.stringify(f.acceptance ?? []), JSON.stringify(f.dependencies ?? []),
+    scores.effortIterations, scores.effortIterations * 4, f.source ?? "system", JSON.stringify(f.sourceIdeaIds ?? []), now(), now(),
+  );
+  return getFeature(id)!;
+}
+
+export function getFeature(id: string): FeatureRow | null {
+  return (sqlite.prepare("SELECT * FROM features WHERE id = ?").get(id) as FeatureRow | undefined) ?? null;
+}
+
+export function listFeatures(): FeatureRow[] {
+  return sqlite.prepare(
+    `SELECT * FROM features ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 WHEN 'proposed' THEN 2 WHEN 'blocked' THEN 3 WHEN 'deferred' THEN 4 WHEN 'completed' THEN 5 ELSE 6 END,
+       value_score DESC, created_at`,
+  ).all() as FeatureRow[];
+}
+
+export function setFeatureStatus(id: string, status: FeatureStatus, reason: string | null = null) {
+  sqlite.prepare(
+    `UPDATE features SET status = ?, blocked_reason = ?, updated_at = ?,
+       started_at = CASE WHEN ? = 'active' AND started_at IS NULL THEN ? ELSE started_at END,
+       completed_at = CASE WHEN ? = 'completed' THEN ? ELSE completed_at END
+     WHERE id = ?`,
+  ).run(status, reason, now(), status, now(), status, now(), id);
+}
+
+export function updateFeatureScores(id: string, given: Partial<FeatureScores> | null | undefined) {
+  const f = getFeature(id);
+  if (!f || !given) return;
+  const input = { title: f.title, description: f.description, source: f.source, sourceItems: parseJson<string[]>(f.source_idea_ids, []).length };
+  const scores = mergeScores(parseJson<FeatureScores>(f.scores, estimateScores(input)), given);
+  sqlite.prepare("UPDATE features SET scores = ?, value_score = ?, size = ?, estimated_iterations = ?, updated_at = ? WHERE id = ?")
+    .run(JSON.stringify(scores), valueScore(scores), sizeOf(input, scores), scores.effortIterations, now(), id);
+}
+
+function dependenciesDone(f: FeatureRow): boolean {
+  const deps = parseJson<string[]>(f.dependencies, []);
+  if (!deps.length) return true;
+  return deps.every((d) => {
+    const row = (getFeature(d) ?? findFeatureByTitle(d));
+    return !row || row.status === "completed";
+  });
+}
+
+/**
+ * The feature to work on now. Continues the active feature unless it is
+ * blocked; never selects a trivial item; respects the operating mode.
+ */
+export function selectFeature(mode = getOperatingMode()): { feature: FeatureRow; reason: string } | null {
+  if (mode === "paused") return null;
+  const active = sqlite.prepare("SELECT * FROM features WHERE status = 'active' ORDER BY started_at LIMIT 1").get() as FeatureRow | undefined;
+  if (active) return { feature: active, reason: "Continuing the active feature" };
+
+  const candidates = (sqlite.prepare("SELECT * FROM features WHERE status IN ('proposed', 'planned', 'deferred')").all() as FeatureRow[])
+    .filter((f) => selectable(f.size))
+    .filter((f) => eligibleInMode(mode, { kind: f.kind, source: f.source }))
+    .filter((f) => f.failures < MAX_FEATURE_FAILURES)
+    .filter(dependenciesDone)
+    .sort((a, b) =>
+      // A planned feature is cheaper to start (its plan is reused).
+      (b.status === "planned" ? 1 : 0) - (a.status === "planned" ? 1 : 0)
+      || b.value_score - a.value_score
+      || a.created_at.localeCompare(b.created_at));
+  const pick = candidates[0];
+  if (!pick) return null;
+  setFeatureStatus(pick.id, "active");
+  return { feature: getFeature(pick.id)!, reason: `Highest-value ${pick.size} ${pick.kind} feature (value ${pick.value_score})` };
+}
+
+// ---------- Milestones ----------
+
+export function getMilestones(featureId: string): MilestoneRow[] {
+  return sqlite.prepare("SELECT * FROM milestones WHERE feature_id = ? ORDER BY seq").all(featureId) as MilestoneRow[];
+}
+
+export function getMilestone(id: string): MilestoneRow | null {
+  return (sqlite.prepare("SELECT * FROM milestones WHERE id = ?").get(id) as MilestoneRow | undefined) ?? null;
+}
+
+/** Persist a feature plan once. A feature that already has milestones keeps them (no replanning). */
+export function saveMilestones(featureId: string, specs: MilestoneSpec[]): MilestoneRow[] {
+  const existing = getMilestones(featureId);
+  if (existing.length) return existing;
+  const insert = sqlite.prepare(
+    `INSERT INTO milestones (id, feature_id, seq, title, description, layers, subtasks, acceptance, test_plan, files, status, attempts, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
+  );
+  sqlite.transaction(() => {
+    specs.forEach((m, i) => insert.run(
+      nanoid(), featureId, i + 1, m.title.slice(0, 200), m.description, JSON.stringify(m.layers), JSON.stringify(m.subtasks),
+      JSON.stringify(m.acceptance), JSON.stringify(m.testPlan), JSON.stringify(m.files), now(), now(),
+    ));
+    sqlite.prepare("UPDATE features SET status = CASE WHEN status = 'proposed' THEN 'planned' ELSE status END, estimated_calls = ?, updated_at = ? WHERE id = ?")
+      .run(specs.length * 4, now(), featureId);
+  })();
+  return getMilestones(featureId);
+}
+
+/** The milestone to work on next: an unfinished one first, in order. */
+export function nextMilestone(featureId: string): MilestoneRow | null {
+  return (sqlite.prepare(
+    "SELECT * FROM milestones WHERE feature_id = ? AND status IN ('in_progress', 'partial', 'pending') ORDER BY seq LIMIT 1",
+  ).get(featureId) as MilestoneRow | undefined) ?? null;
+}
+
+export function updateMilestone(id: string, patch: Partial<Pick<MilestoneRow,
+  "status" | "partial_patch" | "progress_notes" | "last_error" | "delivered_iteration_id" | "commit_sha" | "completed_at">>) {
+  const keys = Object.keys(patch) as Array<keyof typeof patch>;
+  if (!keys.length) return;
+  sqlite.prepare(`UPDATE milestones SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
+    .run(...keys.map((k) => patch[k] ?? null), now(), id);
+}
+
+/** Take the next attempt number for a milestone (persisted, survives restarts). */
+export function nextAttempt(milestoneId: string): number {
+  return (sqlite.prepare("UPDATE milestones SET attempts = attempts + 1, status = CASE WHEN status = 'pending' THEN 'in_progress' ELSE status END, updated_at = ? WHERE id = ? RETURNING attempts")
+    .get(now(), milestoneId) as { attempts: number }).attempts;
+}
+
+/** After a milestone is delivered: done, and the feature completes when it was the last one. */
+export function completeMilestone(id: string, iterationId: string, sha: string): { featureCompleted: boolean } {
+  const m = getMilestone(id);
+  if (!m) return { featureCompleted: false };
+  updateMilestone(id, { status: "done", delivered_iteration_id: iterationId, commit_sha: sha, completed_at: now(), partial_patch: null, last_error: null });
+  const left = (sqlite.prepare("SELECT count(*) AS n FROM milestones WHERE feature_id = ? AND status != 'done'").get(m.feature_id) as { n: number }).n;
+  if (left === 0) { setFeatureStatus(m.feature_id, "completed"); return { featureCompleted: true }; }
+  return { featureCompleted: false };
+}
+
+/** A milestone that cannot be delivered blocks its feature, so selection moves on. */
+export function blockMilestone(id: string, reason: string) {
+  const m = getMilestone(id);
+  if (!m) return;
+  updateMilestone(id, { status: "blocked", last_error: reason.slice(0, 2000) });
+  sqlite.prepare("UPDATE features SET failures = failures + 1, status = 'blocked', blocked_reason = ?, updated_at = ? WHERE id = ?")
+    .run(`Milestone ${m.seq} "${m.title}" blocked: ${reason.slice(0, 400)}`, now(), m.feature_id);
+}
+
+/** Let a blocked feature be picked again (operator action); its blocked milestones restart. */
+export function unblockFeature(id: string) {
+  sqlite.prepare("UPDATE milestones SET status = 'pending', attempts = 0 WHERE feature_id = ? AND status = 'blocked'").run(id);
+  setFeatureStatus(id, getMilestones(id).length ? "planned" : "proposed");
+}
+
+// ---------- Restructuring the old backlog ----------
+
+interface IdeaLite { id: string; title: string; description: string; category: string; source: string | null; status: string; kind: string | null }
+
+const BUCKETS: Array<{ key: string; test: RegExp; title: string; description: string; kind: Kind }> = [
+  { key: "a11y", test: /\b(aria|accessib|a11y|screen reader|keyboard)\b/i, kind: "enhancement",
+    title: "Accessible app across every page",
+    description: "Make every page usable with a keyboard and a screen reader: landmarks, labels, focus order and visible focus, announced status changes, sufficient contrast. Verified by automated accessibility checks in tests." },
+  { key: "tooling", test: /\b(lint|eslint|prettier|pre-?commit|husky|type declarations?|jest|unit tests?|testing framework|test harness)\b/i, kind: "reliability",
+    title: "Engineering quality gates: linting, type checks and a test harness",
+    description: "One working quality pipeline for the app: lint and type-check scripts that pass, a test runner that runs every test file, and tests for the core modules." },
+  { key: "docs", test: /\b(readme|document|documentation|changelog|guidelines)\b/i, kind: "enhancement",
+    title: "In-app help and project documentation",
+    description: "A help page in the app that explains each feature, plus a README covering setup, scripts and architecture." },
+  { key: "security", test: /\b(security|headers?|csp|helmet|xss|sanitis|sanitiz)\b/i, kind: "reliability",
+    title: "Hardened app security",
+    description: "Security headers and a content security policy, input validation on every API, and tests that prove unsafe input is rejected." },
+  { key: "visual", test: /\b(polish|visual|design|style|theme|colou?r|font|layout|responsive)\b/i, kind: "enhancement",
+    title: "Consistent design system and responsive layout",
+    description: "Shared design tokens, one layout and navigation shell used by every page, and layouts that work from phone to desktop." },
+];
+
+/**
+ * Fold the old idea backlog into features. Idempotent: ideas get a
+ * feature_id once linked and are never deleted. Only items that were really
+ * in the queue (queued, failed, blocked, or proposed by a user) are folded;
+ * old AI suggestions that were never queued stay as history. Distinct substantial ideas
+ * become their own feature; trivial ones are grouped by theme into one
+ * coherent feature each (or left as history when nothing fits).
+ */
+export function restructureBacklog(): { featuresCreated: number; ideasLinked: number } {
+  const ideas = sqlite.prepare(
+    `SELECT id, title, description, category, source, status, kind FROM ideas
+     WHERE feature_id IS NULL AND (status IN ('queued', 'failed', 'blocked', 'ready', 'analysing') OR (source = 'user' AND status = 'proposed'))
+     ORDER BY CASE WHEN source = 'user' THEN 0 ELSE 1 END, created_at`,
+  ).all() as IdeaLite[];
+  if (!ideas.length) return { featuresCreated: 0, ideasLinked: 0 };
+
+  const objective = ensureObjective("Grow the app into a useful personal productivity suite",
+    "Substantial, working capabilities users can rely on, delivered one coherent feature at a time.");
+  const before = (sqlite.prepare("SELECT count(*) AS n FROM features").get() as { n: number }).n;
+  const link = sqlite.prepare("UPDATE ideas SET feature_id = ?, updated_at = ? WHERE id = ?");
+  let linked = 0;
+
+  // Group duplicates by normalised title.
+  const groups = new Map<string, IdeaLite[]>();
+  for (const i of ideas) {
+    const k = normTitle(i.title);
+    if (!k) continue;
+    (groups.get(k) ?? groups.set(k, []).get(k)!).push(i);
+  }
+
+  const bucketItems = new Map<string, IdeaLite[]>();
+  sqlite.transaction(() => {
+    for (const group of groups.values()) {
+      const head = group.find((g) => g.source === "user") ?? group[0];
+      const desc = group.map((g) => g.description).sort((a, b) => b.length - a.length)[0] || head.title;
+      const category = String(head.category || "").split("|")[0];
+      if (!isTrivial({ title: head.title, description: desc, source: head.source ?? undefined })) {
+        const f = createFeature({
+          title: head.title, description: desc, kind: kindOf({ kind: head.kind, category }),
+          objectiveId: objective, source: head.source === "user" ? "user" : "system", sourceIdeaIds: group.map((g) => g.id),
+        });
+        for (const g of group) { link.run(f.id, now(), g.id); linked++; }
+        continue;
+      }
+      const bucket = BUCKETS.find((b) => b.test.test(`${head.title} ${category}`));
+      if (bucket) (bucketItems.get(bucket.key) ?? bucketItems.set(bucket.key, []).get(bucket.key)!).push(...group);
+      // Trivial and themeless: stays in history as an unlinked idea.
+    }
+
+    for (const b of BUCKETS) {
+      const items = bucketItems.get(b.key);
+      if (!items?.length) continue;
+      const subtasks = [...new Set(items.map((i) => i.title))];
+      const f = createFeature({
+        title: b.title, kind: b.kind, epic: `bucket:${b.key}`, objectiveId: objective, source: "system",
+        description: `${b.description}\n\nConsolidates ${subtasks.length} earlier backlog item${subtasks.length === 1 ? "" : "s"}: ${subtasks.slice(0, 12).join("; ")}.`,
+        sourceIdeaIds: items.map((i) => i.id),
+        scores: { completeness: 7, effortIterations: 2 },
+      });
+      for (const i of items) { link.run(f.id, now(), i.id); linked++; }
+    }
+  })();
+
+  const after = (sqlite.prepare("SELECT count(*) AS n FROM features").get() as { n: number }).n;
+  return { featuresCreated: after - before, ideasLinked: linked };
+}
+
+/** Backlog quality: how much of the open backlog is real, selectable work. */
+export function backlogQuality() {
+  const rows = sqlite.prepare("SELECT size, status FROM features WHERE status NOT IN ('completed', 'superseded')").all() as Array<{ size: string; status: string }>;
+  const open = rows.length;
+  const selectableCount = rows.filter((r) => selectable(r.size)).length;
+  return { open, selectable: selectableCount, trivial: rows.filter((r) => r.size === "trivial").length, blocked: rows.filter((r) => r.status === "blocked").length,
+    score: open ? Math.round((selectableCount / open) * 100) : 0 };
+}

@@ -170,6 +170,33 @@
 
     /* ---------- Cards & layout ---------- */
     .stack { display: flex; flex-direction: column; gap: 20px; }
+    .dl-now { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 20px; }
+    .dl-now .k { font-size: 12px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
+    .dl-now .v { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+    .dl-title { font-size: 17px; font-weight: 600; margin: 2px 0 4px; }
+    .ms-list { display: grid; gap: 8px; }
+    .ms { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); text-align: left; width: 100%; color: inherit; font: inherit; cursor: pointer; }
+    .ms:hover { background: var(--surface-2); }
+    .ms .seq { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12.5px; font-weight: 600; background: var(--surface-3); }
+    .ms.done .seq { background: var(--success); color: #fff; }
+    .ms.in_progress .seq, .ms.partial .seq { background: var(--info); color: #fff; }
+    .ms.blocked .seq { background: var(--danger); color: #fff; }
+    .ms .ms-body { min-width: 0; flex: 1; }
+    .ms .ms-title { font-weight: 500; }
+    .ms .ms-sub { color: var(--text-2); font-size: 12.5px; margin-top: 2px; }
+    .checks { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+    .checks li { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
+    .checks .ok { color: var(--success); } .checks .no { color: var(--danger); }
+    .checks .d { color: var(--text-2); white-space: pre-wrap; font-size: 12.5px; }
+    .tl { display: grid; gap: 2px; font-size: 12.5px; font-family: var(--mono, ui-monospace, monospace); }
+    .tl span { color: var(--text-3); margin-right: 8px; }
+    .diff { max-height: 420px; overflow: auto; font: 12px/1.45 ui-monospace, monospace; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; white-space: pre; }
+    .diff .a { color: var(--success); } .diff .r { color: var(--danger); } .diff .h { color: var(--info); }
+    .bars { display: flex; gap: 6px; align-items: flex-end; height: 90px; }
+    .bars .b { flex: 1; display: flex; flex-direction: column-reverse; gap: 2px; min-width: 10px; }
+    .bars .b i { display: block; border-radius: 3px; }
+    .dl-section h3 { font-size: 13px; margin: 16px 0 8px; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
+    @media (max-width: 900px) { .dl-now { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     .ask { border: 1px solid var(--border); border-radius: 14px; padding: 0; background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); width: min(420px, calc(100vw - 32px)); }
     .ask::backdrop { background: rgba(10, 12, 16, .45); }
     .ask form { padding: 20px; display: grid; gap: 12px; }
@@ -624,6 +651,7 @@
       <nav class="nav" aria-label="Sections">
         <div class="nav-label">Workspace</div>
         <a class="nav-item" href="#overview" data-nav="overview" data-icon="overview">Overview</a>
+        <a class="nav-item" href="#delivery" data-nav="delivery" data-icon="zap">Delivery</a>
         <a class="nav-item" href="#versions" data-nav="versions" data-icon="layers">Versions</a>
         <a class="nav-item" href="#changelog" data-nav="changelog" data-icon="scroll">Changelog</a>
         <a class="nav-item" href="#history" data-nav="history" data-icon="history">Cycle history</a>
@@ -667,6 +695,7 @@
           </div>
 
           <div id="ovLive" hidden></div>
+          <div class="card" id="ovDelivery" hidden></div>
 
           <div class="cols">
             <div class="stack">
@@ -726,6 +755,30 @@
             <div class="browser">
               <div class="browser-bar"><div class="traffic"><span></span><span></span><span></span></div><div class="url" id="ovUrl">/app/</div></div>
               <iframe id="ovFrame" title="Evolving app preview" sandbox="allow-scripts allow-same-origin allow-forms" loading="lazy"></iframe>
+            </div>
+          </div>
+        </section>
+
+        <!-- Delivery -->
+        <section class="view stack" id="view-delivery" hidden>
+          <div class="card" id="dlNow"><div class="skel" style="height:90px"></div></div>
+          <div class="cols">
+            <div class="stack">
+              <div class="card" id="dlFeature"><div class="skel" style="height:160px"></div></div>
+              <div class="card flush">
+                <div class="card-head"><div><h2>Iterations</h2><p>Select one for its verification checks, transitions, attempts and diff</p></div></div>
+                <div class="table-wrap" id="dlIterations"></div>
+              </div>
+            </div>
+            <div class="stack">
+              <div class="card" id="dlMetrics"><div class="skel" style="height:160px"></div></div>
+              <div class="card flush">
+                <div class="card-head">
+                  <div><h2>Feature backlog</h2><p id="dlQuality">Substantial features, ranked by value</p></div>
+                  <button class="btn sm" type="button" data-action="dl-restructure">Restructure</button>
+                </div>
+                <div id="dlBacklog"></div>
+              </div>
             </div>
           </div>
         </section>
@@ -1082,6 +1135,7 @@
     };
     const VIEWS = {
       overview: ['Overview', 'Live status of the self-evolving application'],
+      delivery: ['Delivery', 'Feature-level delivery: what is being built, how it is verified, and what it costs'],
       versions: ['Versions', 'Preview any snapshot of the app and browse its source'],
       changelog: ['Changelog', 'What each successful cycle shipped'],
       history: ['Cycle history', 'Every evolution cycle and how it ended'],
@@ -1121,6 +1175,7 @@
         state.loop = loop;
         renderChrome();
         renderView();
+        get('/delivery/current').then((d) => { if (d) { state.delivery = Object.assign(state.delivery || {}, { current: d }); renderDeliveryCard(); if (view === 'delivery') renderDelivery(); } });
         const [roadmap, snapshots, ideaBank, board] = await Promise.all([get('/roadmap'), get('/snapshots', []), get('/idea-bank', []), get('/ideas/board')]);
         if (board) state.board = board;
         state.roadmap = roadmap;
@@ -1238,11 +1293,13 @@
       if (v === 'ideas') loadBoard();
       if (v === 'usage' && !state.usage) loadUsage();
       if (v === 'config' && !state.configs) loadConfigs();
+      if (v === 'delivery') loadDelivery();
       renderView();
     }
     function renderView() {
       switch (view) {
         case 'overview': renderOverview(); break;
+        case 'delivery': renderDelivery(); break;
         case 'versions': renderVersions(); break;
         case 'changelog': renderChangelog(); break;
         case 'history': renderHistory(); break;
@@ -1250,6 +1307,178 @@
         case 'usage': renderUsage(); break;
         case 'config': renderConfig(); break;
       }
+    }
+
+    // ---------- Delivery ----------
+    const DSTATUS = {
+      SUCCEEDED: ['success', 'Succeeded'], PARTIALLY_SUCCEEDED: ['warning', 'Partial'], FAILED: ['danger', 'Failed'],
+      BUDGET_EXHAUSTED: ['warning', 'Budget exhausted'], CANCELLED: ['neutral', 'Cancelled'], NO_WORK: ['neutral', 'No work'],
+      RETRYING: ['info', 'Retrying'], QUEUED: ['neutral', 'Queued'], PLANNING: ['info', 'Planning'], IMPLEMENTING: ['info', 'Implementing'],
+      TESTING: ['info', 'Testing'], REVIEWING: ['info', 'Reviewing'],
+      done: ['success', 'Done'], in_progress: ['info', 'In progress'], partial: ['warning', 'Partly done'], pending: ['neutral', 'Pending'], blocked: ['danger', 'Blocked'],
+      active: ['info', 'Active'], planned: ['accent', 'Planned'], proposed: ['neutral', 'Proposed'], completed: ['success', 'Completed'], deferred: ['neutral', 'Deferred'],
+    };
+    const LIVE_D = new Set(['PLANNING', 'IMPLEMENTING', 'TESTING', 'REVIEWING', 'QUEUED']);
+    const dbadge = (st) => { const [k, l] = DSTATUS[st] || ['neutral', cap(String(st || 'unknown').toLowerCase())]; return `<span class="badge ${k}">${LIVE_D.has(st) ? '<span class="dot pulse"></span>' : ''}${esc(l)}</span>`; };
+    const human = (s) => cap(String(s || '').toLowerCase().replace(/_/g, ' '));
+
+    async function loadDelivery() {
+      const [current, metrics, iterations, features] = await Promise.all([get('/delivery/current'), get('/delivery/metrics'), get('/delivery/iterations?limit=25', []), get('/delivery/features')]);
+      state.delivery = { current, metrics, iterations: iterations || [], features: features || { features: [], quality: null } };
+      renderDeliveryCard();
+      if (view === 'delivery') renderDelivery();
+    }
+
+    function nowBlock(c, compact) {
+      const it = c.iteration;
+      const f = c.feature;
+      const done = (c.milestones || []).filter((m) => m.status === 'done').length;
+      const cur = (c.milestones || []).find((m) => m.id === it?.milestone_id) || (c.milestones || []).find((m) => m.status !== 'done');
+      const live = it && LIVE_D.has(it.status);
+      const nextRetry = c.next_retry ? `${new Date(c.next_retry.due_at).toLocaleTimeString()} (${esc(c.next_retry.failure_class)})` : '—';
+      const left = c.budget?.remaining?.available;
+      return `
+        <div class="card-head"><div><h2>${live ? 'Current iteration' : 'Latest iteration'}</h2><p>${it ? `Started ${ago(it.started_at)} · ${esc(it.trigger || '')}` : 'No feature iteration has run yet'}</p></div>${it ? dbadge(it.status) : ''}</div>
+        ${f ? `<div class="dl-title">${esc(f.title)}</div><p class="muted" style="margin:0 0 14px">${esc(c.objective?.title || '')}</p>` : '<p class="muted">No active feature. The next iteration selects the highest-value one.</p>'}
+        <div class="dl-now">
+          <div><div class="k">Milestone</div><div class="v">${cur ? `${cur.seq}. ${esc(cur.title)}` : '—'}</div></div>
+          <div><div class="k">State</div><div class="v">${it ? esc(human(it.state)) : '—'}</div></div>
+          <div><div class="k">Agent</div><div class="v">${it?.agent ? esc(cap(it.agent)) : '—'}</div></div>
+          <div><div class="k">Attempt</div><div class="v">${it?.attempt || '—'}</div></div>
+          ${compact ? '' : `<div><div class="k">Milestones</div><div class="v">${done} of ${(c.milestones || []).length} done</div></div>
+          <div><div class="k">Next retry</div><div class="v">${nextRetry}</div></div>
+          <div><div class="k">LLM budget left today</div><div class="v">${left ?? '—'} requests</div></div>
+          <div><div class="k">Deploy</div><div class="v">${c.deploy_pending ? `<button class="btn sm" type="button" data-action="dl-deploy">Deploy ${esc(String(c.deploy_pending.sha || '').slice(0, 7))}</button>` : 'Up to date'}</div></div>`}
+        </div>
+        ${it?.error && !live ? `<p class="muted" style="margin:12px 0 0">${esc(it.error.slice(0, 240))}</p>` : ''}
+        ${compact ? `<div style="margin-top:12px"><a class="link" href="#delivery">Open delivery details</a></div>` : ''}`;
+    }
+
+    function renderDeliveryCard() {
+      const el = $('#ovDelivery');
+      const c = state.delivery?.current;
+      if (!el || !c) return;
+      el.hidden = !(c.iteration || c.feature);
+      el.innerHTML = nowBlock(c, true);
+    }
+
+    function renderDelivery() {
+      const d = state.delivery;
+      if (!d?.current) return;
+      const c = d.current;
+      $('#dlNow').innerHTML = nowBlock(c, false);
+
+      const f = c.feature;
+      $('#dlFeature').innerHTML = f ? `
+        <div class="card-head"><div><h2>Active feature</h2><p>Value ${esc(f.value_score)} · ${esc(f.size || '')} · ${esc(f.kind)}${f.source_idea_ids ? ` · consolidates ${f.source_idea_ids} backlog item(s)` : ''}</p></div>${dbadge(f.status)}</div>
+        <p style="margin:0 0 14px">${esc(f.description.slice(0, 400))}</p>
+        <div class="ms-list">${(c.milestones || []).map((m) => `
+          <button type="button" class="ms ${esc(m.status)}" data-action="dl-milestone" data-id="${esc(m.id)}">
+            <span class="seq">${m.status === 'done' ? icon('check', 14) : esc(m.seq)}</span>
+            <span class="ms-body"><span class="ms-title">${esc(m.title)}</span>
+              <span class="ms-sub">${dbadge(m.status)} ${(m.layers || []).map((l) => `<span class="tag">${esc(l)}</span>`).join(' ')} · ${(m.acceptance || []).length} criteria${m.attempts ? ` · ${m.attempts} attempt(s)` : ''}${m.has_partial_work ? ' · partial work kept' : ''}</span></span>
+          </button>`).join('') || '<p class="muted">Not planned yet: the next iteration plans it once, then implements milestone 1.</p>'}</div>`
+        : empty('No active feature', 'The next iteration picks the highest-value substantial feature.', 'zap');
+
+      const its = d.iterations || [];
+      $('#dlIterations').innerHTML = its.length ? `<table class="table"><thead><tr><th>Iteration</th><th>Status</th><th class="hide-sm">Checks</th><th class="hide-sm">LLM</th><th>When</th></tr></thead><tbody>${its.map((i) => `
+        <tr class="clickable" data-action="dl-iteration" data-id="${esc(i.id)}" tabindex="0">
+          <td><div style="font-weight:500">${esc(i.feature_title || '—')}</div><div class="muted" style="font-size:12.5px">${i.milestone_title ? `M${esc(i.milestone_seq)}: ${esc(i.milestone_title)}` : esc(i.error || '').slice(0, 80)}</div></td>
+          <td>${dbadge(i.status)}${i.recovered ? ' <span class="tag">recovered</span>' : ''}</td>
+          <td class="hide-sm">${i.criteria_total ? `${i.criteria_passed}/${i.criteria_total} criteria · ${i.tests_added} tests` : '—'}</td>
+          <td class="hide-sm">${esc(i.llm_calls)}</td>
+          <td>${ago(i.started_at)}</td></tr>`).join('')}</tbody></table>` : `<div class="pad">${empty('No iterations yet', 'Run one with "Evolve now" or enable the schedule.', 'history')}</div>`;
+
+      const m = d.metrics;
+      if (m) {
+        const weeks = (m.weeks || []).slice().reverse();
+        const max = Math.max(1, ...weeks.map((w) => (w.delivered || 0) + (w.failed || 0)));
+        const it = m.iterations || {};
+        $('#dlMetrics').innerHTML = `
+          <div class="card-head"><div><h2>Delivery performance</h2><p>Verified improvements, not task counts</p></div></div>
+          <div class="dl-now" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+            <div><div class="k">Verified this week</div><div class="v" style="font-size:22px">${esc(m.primary.verified_improvements_last7_days)}</div></div>
+            <div><div class="k">LLM requests / delivery</div><div class="v" style="font-size:22px">${m.secondary.llm_calls_per_delivery ?? '—'}</div></div>
+            <div><div class="k">Succeeded / failed</div><div class="v">${it.succeeded || 0} / ${(it.failed || 0) + (it.partial || 0) + (it.budget_exhausted || 0)}</div></div>
+            <div><div class="k">Retry success rate</div><div class="v">${m.retry_success_rate ?? '—'}${m.retry_success_rate != null ? '%' : ''}</div></div>
+            <div><div class="k">Features / milestones</div><div class="v">${m.features_completed} / ${m.milestones_delivered}</div></div>
+            <div><div class="k">Cost / delivery</div><div class="v">${m.secondary.cost_per_delivery != null ? '$' + Number(m.secondary.cost_per_delivery).toFixed(4) : '—'}</div></div>
+            <div><div class="k">Tests added</div><div class="v">${m.tests_added}</div></div>
+            <div><div class="k">Success streak</div><div class="v">${m.consecutive_successes}</div></div>
+          </div>
+          <h3 style="font-size:12px;color:var(--text-3);margin:16px 0 8px">DELIVERED vs FAILED PER WEEK</h3>
+          ${weeks.length ? `<div class="bars" role="img" aria-label="Iterations per week">${weeks.map((w) => `<div class="b" title="${esc(w.week)}: ${w.delivered} delivered, ${w.failed} failed"><i style="height:${(w.delivered / max) * 80}px;background:var(--success)"></i><i style="height:${(w.failed / max) * 80}px;background:var(--danger);opacity:.6"></i></div>`).join('')}</div>` : '<p class="muted">No finished iterations yet.</p>'}`;
+      }
+
+      const fl = d.features?.features || [];
+      const q = d.features?.quality;
+      $('#dlQuality').textContent = q ? `${q.selectable} of ${q.open} open items are substantial features (quality ${q.score}%)` : 'Substantial features, ranked by value';
+      $('#dlBacklog').innerHTML = fl.length ? fl.filter((x) => x.status !== 'superseded').slice(0, 14).map((x) => `
+        <div class="q-row" style="display:flex;gap:10px;align-items:center;padding:10px 16px;border-top:1px solid var(--border)">
+          <div style="flex:1;min-width:0"><div style="font-weight:500;overflow-wrap:anywhere">${esc(x.title)}</div>
+            <div class="muted" style="font-size:12.5px">${dbadge(x.status)} <span class="tag">${esc(x.size || '?')}</span> <span class="tag">${esc(x.kind)}</span> value ${esc(x.value_score)}${x.milestones?.length ? ` · ${x.milestones.filter((mm) => mm.status === 'done').length}/${x.milestones.length} milestones` : ''}</div></div>
+          ${x.status === 'blocked' ? `<button class="btn sm" type="button" data-action="dl-feature" data-act="unblock" data-id="${esc(x.id)}">Unblock</button>`
+            : x.status !== 'active' && x.status !== 'completed' && (x.size === 'substantial' || x.size === 'large') ? `<button class="btn sm ghost" type="button" data-action="dl-feature" data-act="activate" data-id="${esc(x.id)}">Work on next</button>` : ''}
+        </div>`).join('') : `<div class="pad">${empty('No features yet', 'Restructure turns the idea backlog into features.', 'bulb')}</div>`;
+    }
+
+    function openDrawerShell(eyebrow) {
+      lastFocus = document.activeElement;
+      $('#drawerEyebrow').textContent = eyebrow;
+      $('#drawerTitle').textContent = 'Loading…';
+      $('#drawerBody').innerHTML = skelRows(8);
+      delete $('#drawerBody').dataset.idea;
+      $('#drawer').classList.add('open');
+      $('#drawer').setAttribute('aria-hidden', 'false');
+      $('#drawerBg').classList.add('open');
+      $('#drawerClose').focus();
+    }
+
+    const diffHtml = (p) => esc(p || '').split('\n').map((l) => l.startsWith('+') && !l.startsWith('+++') ? `<span class="a">${l}</span>` : l.startsWith('-') && !l.startsWith('---') ? `<span class="r">${l}</span>` : l.startsWith('@@') || l.startsWith('diff ') ? `<span class="h">${l}</span>` : l).join('\n');
+
+    async function openIteration(id) {
+      openDrawerShell('Iteration');
+      const it = await get('/delivery/iterations/' + encodeURIComponent(id));
+      if (!$('#drawer').classList.contains('open')) return;
+      if (!it) { $('#drawerTitle').textContent = 'Unavailable'; $('#drawerBody').innerHTML = empty("Couldn't load this iteration", 'Try again in a moment.', 'alert'); return; }
+      const v = it.verification;
+      $('#drawerTitle').textContent = `${human(it.status)} · ${it.id.slice(0, 8)}`;
+      $('#drawerBody').innerHTML = `
+        <div class="badges">${dbadge(it.status)}${it.commit_sha ? `<span class="tag mono">${esc(it.commit_sha.slice(0, 10))}</span>` : ''}${it.recovered ? '<span class="tag">recovered</span>' : ''}</div>
+        ${it.error ? `<p>${esc(it.error)}</p>` : ''}
+        <div class="dl-section">
+          <h3>Verification</h3>
+          ${v?.checks ? `<ul class="checks">${v.checks.map((c) => `<li><span class="${c.passed ? 'ok' : 'no'}">${icon(c.passed ? 'check' : 'x', 15)}</span><div><div>${esc(c.name)}</div><div class="d">${esc(c.detail)}</div></div></li>`).join('')}</ul>` : '<p class="muted">Not verified (the iteration stopped before testing).</p>'}
+          ${v?.criteria?.length ? `<h3>Acceptance criteria</h3><ul class="checks">${v.criteria.map((c) => `<li><span class="${c.passed ? 'ok' : 'no'}">${icon(c.passed ? 'check' : 'x', 15)}</span><div><div>${esc(c.criterion)}</div><div class="d">${esc(c.evidence)}</div></div></li>`).join('')}</ul>` : ''}
+          <h3>Attempts</h3>
+          ${(it.attempts || []).length ? `<ul class="checks">${it.attempts.map((a) => `<li><span class="${a.status === 'succeeded' ? 'ok' : 'no'}">${icon(a.status === 'succeeded' ? 'check' : 'x', 15)}</span><div><div>#${esc(a.attempt)} ${esc(a.operation)} · ${esc(a.status)}${a.failure_class ? ` (${esc(a.failure_class)})` : ''}</div>${a.error ? `<div class="d">${esc(String(a.error).slice(0, 600))}</div>` : ''}${a.strategy ? `<div class="d">Correction: ${esc(a.strategy)}</div>` : ''}</div></li>`).join('')}</ul>` : '<p class="muted">None.</p>'}
+          <h3>State transitions</h3>
+          <div class="tl">${(it.transitions || []).map((t) => `<div><span>${new Date(t.at).toLocaleTimeString()}</span>${esc(t.to_state)}</div>`).join('')}</div>
+          <h3>LLM requests (${(it.llm || []).length})</h3>
+          <div class="tl">${(it.llm || []).map((l) => `<div><span>${esc(l.agent)}</span>${esc(l.status)}${l.http_status ? ` ${esc(l.http_status)}` : ''} · ${esc((l.input_tokens || 0) + (l.output_tokens || 0))} tokens</div>`).join('') || '<div>None</div>'}</div>
+          ${it.diff ? `<h3>Diff</h3><div class="diff">${diffHtml(it.diff)}</div>` : ''}
+        </div>`;
+    }
+
+    async function openMilestone(id) {
+      const c = state.delivery?.current;
+      const m = (c?.milestones || []).find((x) => x.id === id);
+      openDrawerShell('Milestone');
+      if (!m) { $('#drawerTitle').textContent = 'Unavailable'; $('#drawerBody').innerHTML = empty('Milestone not found', '', 'alert'); return; }
+      const list = (xs) => xs?.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">—</p>';
+      $('#drawerTitle').textContent = `${m.seq}. ${m.title}`;
+      $('#drawerBody').innerHTML = `
+        <div class="badges">${dbadge(m.status)}${(m.layers || []).map((l) => `<span class="tag">${esc(l)}</span>`).join('')}</div>
+        <p>${esc(m.description || '')}</p>
+        <div class="dl-section">
+          <h3>Acceptance criteria</h3>${list(m.acceptance)}
+          <h3>Tests to add</h3>${list(m.test_plan)}
+          <h3>Subtasks</h3>${list(m.subtasks)}
+          <h3>Files</h3>${list([...(m.files?.create || []).map((f) => f + ' (new)'), ...(m.files?.modify || [])])}
+          ${m.progress_notes ? `<h3>Progress</h3><p>${esc(m.progress_notes)}</p>` : ''}
+          ${m.last_error ? `<h3>Last failure</h3><div class="diff">${esc(m.last_error)}</div>` : ''}
+          ${m.commit_sha ? `<h3>Delivered in</h3><p class="mono">${esc(m.commit_sha)}</p>` : ''}
+        </div>`;
     }
 
     // ---------- Overview ----------
@@ -1887,6 +2116,30 @@
           try { const r = await post('/loop/' + (on ? 'stop' : 'start')); toast(r.message || (on ? 'Schedule paused' : 'Schedule enabled'), 'success'); }
           catch (err) { toast(err.message, 'error'); }
           finally { setBusy(a, false); await loadCore(); renderChrome(); if (view === 'config') await loadConfigs(); }
+          return;
+        }
+        if (act === 'dl-iteration') { openIteration(a.dataset.id); return; }
+        if (act === 'dl-milestone') { openMilestone(a.dataset.id); return; }
+        if (act === 'dl-feature') {
+          setBusy(a, true, 'Saving…');
+          try { await post(`/delivery/features/${encodeURIComponent(a.dataset.id)}/${a.dataset.act}`); toast(a.dataset.act === 'unblock' ? 'Feature unblocked' : 'It will be worked on next', 'success'); }
+          catch (err) { toast(err.message, 'error'); }
+          finally { setBusy(a, false); loadDelivery(); }
+          return;
+        }
+        if (act === 'dl-restructure') {
+          setBusy(a, true, 'Restructuring…');
+          try { const r = await post('/delivery/restructure'); toast(`${r.features_created} feature(s) created, ${r.ideas_linked} idea(s) linked`, 'success'); }
+          catch (err) { toast(err.message, 'error'); }
+          finally { setBusy(a, false); loadDelivery(); }
+          return;
+        }
+        if (act === 'dl-deploy') {
+          if (!(await ask({ title: 'Deploy the evolved app?', text: 'This restarts the app with the latest verified changes.', ok: 'Deploy' }))) return;
+          setBusy(a, true, 'Deploying…');
+          try { const r = await post('/delivery/deploy'); toast(`Deploy ${r.status}`, r.status === 'failed' ? 'error' : 'success'); }
+          catch (err) { toast(err.message, 'error'); }
+          finally { setBusy(a, false); loadDelivery(); }
           return;
         }
         if (act === 'mode') {

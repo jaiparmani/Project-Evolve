@@ -3,7 +3,7 @@ import { readFileSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import helmet from "helmet";
-import todoRoutes from "./routes/todoRoutes";
+import todoRoutes from "./routes/todoRoutes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();

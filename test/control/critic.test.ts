@@ -44,3 +44,11 @@ test("applyEdits applies unique matches and skips missing or ambiguous ones", ()
   assert.equal(r.applied, 1);
   assert.equal(r.skipped.length, 2);
 });
+
+test("applyEdits treats an insert that is already in the file as done (resent on a correction attempt)", () => {
+  const once = applyEdits('import a from "a";\nrun();\n', [{ find: 'import a from "a";', replace: 'import a from "a";\nimport b from "b";' }]);
+  const twice = applyEdits(once.content, [{ find: 'import a from "a";', replace: 'import a from "a";\nimport b from "b";' }]);
+  assert.equal(twice.content, once.content);
+  assert.equal(twice.applied, 1);
+  assert.equal(twice.skipped.length, 0);
+});

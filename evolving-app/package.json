@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc",
     "start": "npm run build && node dist/server.js",
-    "test": "node test/todos.test.js",
+    "test": "tsc && node --test \"test/**/*.test.mjs\"",
     "lint": "eslint . --ext .js,.ts"
   },
   "dependencies": {
@@ -14,6 +14,8 @@
     "helmet": "^7.0.0"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.7",
     "@typescript-eslint/eslint-plugin": "^7.18.0",
     "@typescript-eslint/parser": "^7.18.0",
     "eslint": "^8.57.0",

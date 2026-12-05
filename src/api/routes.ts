@@ -146,6 +146,9 @@ apiRouter.post("/config", async (req, res) => {
  * also applies the LLM budget checks. Returns the cycle result.
  */
 export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<CycleResult> {
+  // Scheduled and "run now" iterations go to the feature-delivery engine.
+  // An explicit one-off idea still uses the legacy cycle.
+  if (!userIdea && config.evolution.engine === "delivery") return runDeliveryIteration();
   setRunning(true);
   let claimedId: string | undefined;
   let ranCycle = false;
@@ -204,6 +207,141 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
     if (ranCycle) scheduleBackup(15_000, "after evolution cycle");
   }
 }
+
+async function runDeliveryIteration(): Promise<CycleResult> {
+  setRunning(true);
+  try {
+    const { runDelivery } = await import("../delivery/engine.js");
+    const r = await runDelivery("schedule");
+    setCycleId(null);
+    const status = r.status === "SUCCEEDED" ? "completed" : r.status === "NO_WORK" ? "no_work" : r.status === "PARTIALLY_SUCCEEDED" ? "partial" : "failed";
+    return { cycleId: r.iterationId, status: status as CycleResult["status"], tokensUsed: 0, commitSha: r.commitSha, error: r.status === "SUCCEEDED" ? undefined : `${r.status}${r.error ? `: ${r.error}` : ""}` };
+  } finally {
+    setRunning(false);
+    setCycleId(null);
+    scheduleBackup(15_000, "after delivery iteration");
+  }
+}
+
+// ---------- Feature delivery ----------
+apiRouter.get("/delivery/current", async (_req, res) => {
+  const { sqlite } = await import("../db/index.js");
+  const B = await import("../delivery/backlog.js");
+  const { nextRetry } = await import("../delivery/retry.js");
+  const { remainingCalls, budgetStatus } = await import("../llm/budget.js");
+  const it = sqlite.prepare("SELECT id, trigger, feature_id, milestone_id, status, state, agent, attempt, next_retry_at, failure_class, error, commit_sha, tests_added, tests_passed, criteria_total, criteria_passed, started_at, finished_at FROM delivery_iterations ORDER BY started_at DESC LIMIT 1").get() as Record<string, unknown> | undefined;
+  const active = (sqlite.prepare("SELECT * FROM features WHERE status = 'active' LIMIT 1").get() as import("../delivery/backlog.js").FeatureRow | undefined)
+    ?? (it?.feature_id ? B.getFeature(String(it.feature_id)) ?? undefined : undefined);
+  const milestones = active ? B.getMilestones(active.id).map(milestoneView) : [];
+  const objective = active?.objective_id ? sqlite.prepare("SELECT title, description FROM objectives WHERE id = ?").get(active.objective_id) : null;
+  const pending = sqlite.prepare("SELECT value FROM system_config WHERE key = 'delivery_deploy_pending'").get() as { value: string } | undefined;
+  const b = budgetStatus();
+  res.json({
+    iteration: it ?? null,
+    running: getRunning(),
+    feature: active ? featureView(active) : null,
+    objective,
+    milestones,
+    nextRetry: nextRetry(),
+    budget: { remaining: remainingCalls(null), today: b.today, policy: { maxCallsPerIteration: b.policy.maxCallsPerIteration, maxCallsPerDay: b.policy.maxCallsPerDay } },
+    deployPending: pending ? JSON.parse(pending.value) : null,
+  });
+});
+
+function featureView(f: import("../delivery/backlog.js").FeatureRow) {
+  const parse = <T>(v: string | null, d: T): T => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
+  return { ...f, scores: parse(f.scores, null), acceptance: parse(f.acceptance, []), dependencies: parse(f.dependencies, []), source_idea_ids: parse<string[]>(f.source_idea_ids, []).length };
+}
+function milestoneView(m: import("../delivery/backlog.js").MilestoneRow) {
+  const parse = <T>(v: string | null, d: T): T => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
+  const { partial_patch, ...rest } = m;
+  return { ...rest, has_partial_work: !!partial_patch, layers: parse(m.layers, []), subtasks: parse(m.subtasks, []), acceptance: parse(m.acceptance, []), test_plan: parse(m.test_plan, []), files: parse(m.files, { create: [], modify: [] }) };
+}
+
+apiRouter.get("/delivery/features", async (_req, res) => {
+  const B = await import("../delivery/backlog.js");
+  res.json({ features: B.listFeatures().map((f) => ({ ...featureView(f), milestones: B.getMilestones(f.id).map((m) => ({ id: m.id, seq: m.seq, title: m.title, status: m.status })) })), quality: B.backlogQuality() });
+});
+
+apiRouter.get("/delivery/features/:id", async (req, res) => {
+  const B = await import("../delivery/backlog.js");
+  const f = B.getFeature(req.params.id);
+  if (!f) return res.status(404).json({ error: "Feature not found" });
+  res.json({ feature: featureView(f), milestones: B.getMilestones(f.id).map(milestoneView) });
+});
+
+apiRouter.post("/delivery/features", async (req, res) => {
+  const { title, description, kind } = req.body || {};
+  if (!title || String(title).trim().length < 4) return res.status(400).json({ error: "title required" });
+  const B = await import("../delivery/backlog.js");
+  const dup = B.findFeatureByTitle(String(title));
+  if (dup) return res.json({ feature: featureView(dup), duplicate: true });
+  const f = B.createFeature({ title: String(title).trim(), description: String(description || title).trim(), kind: kind || "feature", source: "user" });
+  res.status(201).json({ feature: featureView(f), duplicate: false });
+});
+
+apiRouter.post("/delivery/features/:id/:action", async (req, res) => {
+  const B = await import("../delivery/backlog.js");
+  const f = B.getFeature(req.params.id);
+  if (!f) return res.status(404).json({ error: "Feature not found" });
+  const a = req.params.action;
+  if (a === "unblock") B.unblockFeature(f.id);
+  else if (a === "defer") B.setFeatureStatus(f.id, "deferred", "Deferred by operator");
+  else if (a === "activate") {
+    const { sqlite } = await import("../db/index.js");
+    sqlite.prepare("UPDATE features SET status = CASE WHEN EXISTS (SELECT 1 FROM milestones WHERE feature_id = features.id) THEN 'planned' ELSE 'proposed' END WHERE status = 'active' AND id != ?").run(f.id);
+    B.setFeatureStatus(f.id, "active");
+  } else return res.status(400).json({ error: "Unknown action" });
+  res.json({ feature: featureView(B.getFeature(f.id)!) });
+});
+
+apiRouter.post("/delivery/restructure", async (_req, res) => {
+  const { restructureBacklog, backlogQuality } = await import("../delivery/backlog.js");
+  res.json({ ...restructureBacklog(), quality: backlogQuality() });
+});
+
+apiRouter.get("/delivery/iterations", async (req, res) => {
+  const { sqlite } = await import("../db/index.js");
+  const limit = Math.min(100, Number(req.query.limit) || 30);
+  res.json(sqlite.prepare(
+    `SELECT d.id, d.trigger, d.status, d.state, d.attempt, d.error, d.commit_sha, d.tests_added, d.criteria_total, d.criteria_passed, d.regression, d.recovered,
+            d.started_at, d.finished_at, f.title AS feature_title, m.title AS milestone_title, m.seq AS milestone_seq,
+            (SELECT count(*) FROM llm_calls c WHERE c.iteration_id = d.id AND c.status IN ('ok','error')) AS llm_calls
+     FROM delivery_iterations d LEFT JOIN features f ON f.id = d.feature_id LEFT JOIN milestones m ON m.id = d.milestone_id
+     ORDER BY d.started_at DESC LIMIT ?`).all(limit));
+});
+
+apiRouter.get("/delivery/iterations/:id", async (req, res) => {
+  const { sqlite } = await import("../db/index.js");
+  const { transitions } = await import("../delivery/state.js");
+  const it = sqlite.prepare("SELECT * FROM delivery_iterations WHERE id = ?").get(req.params.id) as Record<string, unknown> | undefined;
+  if (!it) return res.status(404).json({ error: "Iteration not found" });
+  const parse = (v: unknown) => { try { return typeof v === "string" ? JSON.parse(v) : v; } catch { return v; } };
+  res.json({
+    ...it,
+    verification: parse(it.verification),
+    transitions: transitions(req.params.id),
+    attempts: sqlite.prepare("SELECT attempt, operation, status, failure_class, error, root_cause, strategy, started_at, finished_at FROM delivery_attempts WHERE iteration_id = ? ORDER BY attempt").all(req.params.id),
+    llm: sqlite.prepare("SELECT agent, status, http_status, input_tokens, output_tokens, estimated_cost, duration_ms, created_at FROM llm_calls WHERE iteration_id = ? ORDER BY created_at").all(req.params.id),
+  });
+});
+
+apiRouter.get("/delivery/metrics", async (_req, res) => {
+  const { deliveryMetrics } = await import("../delivery/metrics.js");
+  res.json(deliveryMetrics());
+});
+
+// Production deploy of the evolved app is a separate, gated step.
+apiRouter.post("/delivery/deploy", async (_req, res) => {
+  const { sqlite } = await import("../db/index.js");
+  const pending = sqlite.prepare("SELECT value FROM system_config WHERE key = 'delivery_deploy_pending'").get() as { value: string } | undefined;
+  if (!pending) return res.status(409).json({ error: "Nothing new to deploy" });
+  const { deployApp } = await import("../deploy/deployer.js");
+  const p = JSON.parse(pending.value);
+  const r = await deployApp(p.iterationId, config.app.dir);
+  if (r.status !== "failed") sqlite.prepare("DELETE FROM system_config WHERE key = 'delivery_deploy_pending'").run();
+  res.json(r);
+});
 
 // Try the AI again now (e.g. after adding keys to the gateway).
 apiRouter.post("/llm/resume", (_req, res) => { clearQuotaPause(); closeBreaker("manual resume"); res.json({ ok: true }); });
