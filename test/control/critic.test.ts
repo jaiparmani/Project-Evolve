@@ -52,3 +52,15 @@ test("applyEdits treats an insert that is already in the file as done (resent on
   assert.equal(twice.applied, 1);
   assert.equal(twice.skipped.length, 0);
 });
+
+test("long check output keeps every failing test and the summary", async () => {
+  const { keepRelevant } = await import("../../src/agents/critic.ts");
+  const noise = Array.from({ length: 2000 }, (_, i) => `ok ${i + 1} - passing test ${i}\n  ---\n  duration_ms: 3\n  ...`).join("\n");
+  const failing = "not ok 7 - GET /tools/calculator/ returns the page\n  ---\n  expected: 200\n  actual: 404\n  ...";
+  const out = keepRelevant(`${failing}\n${noise}\n# tests 2001\n# pass 2000\n# fail 1`);
+  assert.ok(out.length <= 16_000, `trimmed to ${out.length}`);
+  assert.match(out, /not ok 7 - GET \/tools\/calculator\//);
+  assert.match(out, /actual: 404/);
+  assert.match(out, /# fail 1/);
+  assert.equal(keepRelevant("short"), "short");
+});

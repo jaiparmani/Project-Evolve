@@ -1,0 +1,133 @@
+{
+  "A_rate_limit_recovered": {
+    "status": "SUCCEEDED",
+    "delaysMs": [
+      24900,
+      16200
+    ],
+    "capsMs": [
+      30000,
+      60000
+    ],
+    "jitterDraws": [
+      0.83,
+      0.27
+    ],
+    "httpRequests": 5,
+    "transitions": [
+      "QUEUED",
+      "FEATURE_SELECTED",
+      "FEATURE_PLANNED",
+      "MILESTONE_SELECTED",
+      "IMPLEMENTATION_STARTED",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "IMPLEMENTATION_COMPLETED",
+      "TESTING",
+      "CODE_REVIEW",
+      "ACCEPTANCE_CHECK",
+      "COMMIT",
+      "ITERATION_SUCCEEDED"
+    ]
+  },
+  "A_rate_limit_bounded": {
+    "status": "RETRYING",
+    "delaysMs": [
+      15000,
+      30000,
+      60000
+    ],
+    "httpRequests": 4,
+    "breaker": "open",
+    "durableRetryDueAt": "2026-12-05T16:58:18.140Z",
+    "transitions": [
+      "QUEUED",
+      "FEATURE_SELECTED",
+      "FEATURE_PLANNED",
+      "MILESTONE_SELECTED",
+      "IMPLEMENTATION_STARTED",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "RETRY_SCHEDULED"
+    ]
+  },
+  "B_implementation_failure": {
+    "status": "SUCCEEDED",
+    "attempts": [
+      {
+        "attempt": 1,
+        "operation": "implement",
+        "status": "failed",
+        "failure_class": "correctable",
+        "error": "compile: Type errors:\nerror TS1005: /private/var/folders/sh/g0w3sxj170b_r397ks0z57zh0000gn/T/evolve-repo-yQ1LPu/worktrees/it-9-3VjbXSQd/app/src/tags.mjs:14\nSynt"
+      },
+      {
+        "attempt": 2,
+        "operation": "implement",
+        "status": "succeeded",
+        "failure_class": null,
+        "error": null
+      }
+    ],
+    "engineerReceivedError": true,
+    "engineerReceivedStrategy": true,
+    "transitions": [
+      "QUEUED",
+      "FEATURE_SELECTED",
+      "FEATURE_PLANNED",
+      "MILESTONE_SELECTED",
+      "IMPLEMENTATION_STARTED",
+      "IMPLEMENTATION_COMPLETED",
+      "TESTING",
+      "VALIDATION_FAILED",
+      "FAILURE_ANALYSIS",
+      "CORRECTION",
+      "RETRY",
+      "IMPLEMENTATION_STARTED",
+      "IMPLEMENTATION_COMPLETED",
+      "TESTING",
+      "CODE_REVIEW",
+      "ACCEPTANCE_CHECK",
+      "COMMIT",
+      "ITERATION_SUCCEEDED"
+    ]
+  },
+  "C_interruption": {
+    "interruptedIteration": "mOJS-Xar2xjkWc7W9UqM2",
+    "stateWhenInterrupted": "IMPLEMENTATION_STARTED",
+    "recoveredOnBoot": 1,
+    "interruptedEndedAs": "CANCELLED",
+    "resumedIteration": "KKmSY7Z9XTfdRszuDf6AS",
+    "resumedSameMilestone": true,
+    "replanned": false,
+    "httpRequestsTotal": 3,
+    "featureStatus": "completed"
+  },
+  "D_budget_exhaustion": {
+    "status": "BUDGET_EXHAUSTED",
+    "error": "LLM budget exhausted before the milestone could be validated; partial work saved",
+    "milestoneStatus": "in_progress",
+    "checkpointSaved": true,
+    "checkpointBytes": 1508,
+    "merged": false,
+    "httpRequests": 2,
+    "transitions": [
+      "QUEUED",
+      "FEATURE_SELECTED",
+      "FEATURE_PLANNED",
+      "MILESTONE_SELECTED",
+      "IMPLEMENTATION_STARTED",
+      "IMPLEMENTATION_COMPLETED",
+      "TESTING",
+      "VALIDATION_FAILED",
+      "FAILURE_ANALYSIS",
+      "BUDGET_EXHAUSTED"
+    ]
+  }
+}

@@ -50,16 +50,35 @@ export interface EvaluationResult extends Checks {
   reviewSkipped: boolean;
 }
 
+/** Output kept from a check: enough for every failing test's diagnostic, not the whole log. */
+const OUTPUT_LIMIT = 16_000;
+const COMMAND_TIMEOUT_MS = Number(process.env.EVOLVE_CHECK_TIMEOUT_SECONDS || 300) * 1000;
+
+/** Keep failures visible: when output is long, keep its failing parts plus the tail (the summary). */
+export function keepRelevant(output: string, limit = OUTPUT_LIMIT): string {
+  if (output.length <= limit) return output;
+  const lines = output.split("\n");
+  const keep = new Set<number>();
+  lines.forEach((l, i) => {
+    if (/^\s*not ok \d+|error TS\d+|Error:|SyntaxError|Cannot find module/.test(l)) for (let j = i; j < Math.min(lines.length, i + 25); j++) keep.add(j);
+  });
+  const failing = [...keep].sort((a, b) => a - b).map((i) => lines[i]).join("\n");
+  const tail = output.slice(-Math.floor(limit / 3));
+  return `${failing.slice(0, limit - tail.length - 40)}\n… (output trimmed) …\n${tail}`;
+}
+
 async function runCommand(cmd: string, cwd: string): Promise<CheckResult> {
   try {
-    const { stdout, stderr } = await execAsync(cmd, { cwd, timeout: 120000, env: childEnv({ CI: "true" }) });
-    return { passed: true, ran: true, output: (stdout || stderr || "").slice(-2000) };
+    const { stdout, stderr } = await execAsync(cmd, { cwd, timeout: COMMAND_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: childEnv({ CI: "true" }) });
+    return { passed: true, ran: true, output: keepRelevant([stdout, stderr].filter(Boolean).join("\n")) };
   } catch (e: unknown) {
-    const err = e as { stdout?: string; stderr?: string; message?: string };
+    const err = e as { stdout?: string; stderr?: string; message?: string; killed?: boolean; signal?: string };
+    const timedOut = err.killed || err.signal === "SIGTERM";
+    const out = [err.stdout, err.stderr].filter(Boolean).join("\n") || err.message || "Command failed";
     return {
       passed: false,
       ran: true,
-      output: (err.stdout || err.stderr || err.message || "Command failed").slice(-2000),
+      output: keepRelevant(out) + (timedOut ? `\nError: \`${cmd}\` was stopped after ${COMMAND_TIMEOUT_MS / 1000}s (timeout). Tests must finish quickly: start one server per file, close it, and avoid waits.` : ""),
     };
   }
 }

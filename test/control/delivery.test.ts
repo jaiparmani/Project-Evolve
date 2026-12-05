@@ -555,3 +555,80 @@ test("client code with absolute URLs fails the /app mount check; server code and
   assert.equal(r.failure?.code, "absolute_urls");
   assert.equal(r.checks.find((c) => c.id === "mount_safe")!.passed, false);
 });
+
+// ---------- Evidence for the validation report (scripted gateway; no credits) ----------
+// Writes the observed sequences to $EVOLVE_EVIDENCE_FILE when set.
+
+test("evidence: retry scenarios A-D record their real sequences and delays", async () => {
+  const evidence: Record<string, unknown> = {};
+  const transitionsOf = (id: string) => states(id);
+  const attemptsOf = (id: string) => (sqlite.prepare("SELECT attempt, operation, status, failure_class, substr(error, 1, 160) AS error FROM delivery_attempts WHERE iteration_id = ? ORDER BY rowid").all(id));
+
+  // A. Gateway rate limiting: two 429s, then the gateway recovers. Real jitter draws.
+  Budget.setPolicy({ maxCallsPerIteration: 10 });
+  newFeature();
+  const draws = [0.83, 0.27];
+  let k = 0;
+  gw.reply(planReply(), errorReply(429), errorReply(429), goodImpl(), reviewReply());
+  const a = await E.runDelivery("test", deps({ rand: () => draws[k++ % draws.length] }));
+  const caps = sleeps.map((_, i) => Math.min(900_000, 30_000 * 2 ** i));
+  assert.equal(a.status, "SUCCEEDED", a.error);
+  assert.equal(sleeps.length, 2, "one backoff per 429");
+  sleeps.forEach((d, i) => assert.ok(d >= 0 && d <= caps[i], `delay ${d} within cap ${caps[i]}`));
+  evidence.A_rate_limit_recovered = { status: a.status, delaysMs: [...sleeps], capsMs: caps, jitterDraws: draws, httpRequests: gw.requests, transitions: transitionsOf(a.iterationId) };
+
+  // A2. Bounded: the gateway keeps answering 429; the breaker opens and a durable resume is scheduled.
+  gw.reset(); sleeps = []; Budget.closeBreaker("test");
+  sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM retry_schedule;"); repo = makeRepo();
+  newFeature();
+  gw.reply(planReply(), errorReply(429), errorReply(429), errorReply(429), errorReply(429), errorReply(429));
+  const a2 = await E.runDelivery("test", deps({ rand: () => 0.5 }));
+  const retry = R.nextRetry();
+  assert.equal(a2.status, "RETRYING");
+  assert.ok(retry && Date.parse(retry.due_at) > Date.now());
+  evidence.A_rate_limit_bounded = { status: a2.status, delaysMs: [...sleeps], httpRequests: gw.requests, breaker: Budget.breakerStatus().view, durableRetryDueAt: retry!.due_at, transitions: transitionsOf(a2.iterationId) };
+
+  // B. Implementation failure: a compile error, the engineer gets it and corrects it.
+  // (A2 left the breaker open and a quota pause; an operator "resume" clears both.)
+  (await import("../../src/llm/quota.ts")).clearQuotaPause();
+  sqlite.exec("DELETE FROM llm_calls");
+  gw.reset(); sleeps = []; Budget.closeBreaker("test");
+  sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM retry_schedule;"); repo = makeRepo();
+  newFeature();
+  gw.reply(planReply(), implReply({ "src/tags.mjs": TAGS_SRC.replace("return [...set];\n  }\n  untag", "return [...set;\n  }\n  untag"), "test/tags.test.mjs": TAGS_TEST() }), goodImpl(), reviewReply());
+  const b = await E.runDelivery("test", deps());
+  assert.equal(b.status, "SUCCEEDED", b.error);
+  const toldEngineer = gw.bodies[2];
+  assert.match(toldEngineer, /error TS1005|SyntaxError/);
+  evidence.B_implementation_failure = { status: b.status, attempts: attemptsOf(b.iterationId), engineerReceivedError: /error TS1005|SyntaxError/.test(toldEngineer), engineerReceivedStrategy: /Corrective strategy/.test(toldEngineer), transitions: transitionsOf(b.iterationId) };
+
+  // C. Process interruption: an implement call never returns; "reboot"; the milestone resumes.
+  gw.reset(); sleeps = [];
+  sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM retry_schedule;"); repo = makeRepo();
+  const fc = newFeature();
+  gw.reply(planReply());
+  void E.runDelivery("test", deps({ implement: () => new Promise(() => {}) as never }));
+  await new Promise((r) => setTimeout(r, 1500));
+  const live = sqlite.prepare("SELECT id, state, milestone_id FROM delivery_iterations ORDER BY started_at DESC LIMIT 1").get() as any;
+  const recovered = E.recoverDelivery();
+  gw.reply(goodImpl(), reviewReply());
+  const c = await E.runDelivery("test", deps());
+  assert.equal(c.status, "SUCCEEDED", c.error);
+  assert.equal(c.milestoneId, live.milestone_id);
+  evidence.C_interruption = { interruptedIteration: live.id, stateWhenInterrupted: live.state, recoveredOnBoot: recovered, interruptedEndedAs: S.currentState(live.id), resumedIteration: c.iterationId, resumedSameMilestone: c.milestoneId === live.milestone_id, replanned: false, httpRequestsTotal: gw.requests, featureStatus: B.getFeature(fc.id)!.status };
+
+  sqlite.exec("DELETE FROM system_config WHERE key = 'budget_policy'");
+  // D. Budget exhaustion: the run stops, keeps the work as a checkpoint, and does not claim success.
+  gw.reset(); sleeps = [];
+  sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM retry_schedule;"); repo = makeRepo();
+  const fd = newFeature();
+  Budget.setPolicy({ maxCallsPerIteration: 3 });
+  gw.reply(planReply(), implReply({ "src/tags.mjs": TAGS_SRC, "test/tags.test.mjs": TAGS_TEST("[2]") }));
+  const d = await E.runDelivery("test", deps());
+  const md = B.getMilestones(fd.id)[0];
+  assert.equal(d.status, "BUDGET_EXHAUSTED");
+  evidence.D_budget_exhaustion = { status: d.status, error: d.error, milestoneStatus: md.status, checkpointSaved: !!md.partial_patch, checkpointBytes: md.partial_patch?.length ?? 0, merged: mainHas("src/tags.mjs"), httpRequests: gw.requests, transitions: transitionsOf(d.iterationId) };
+  sqlite.exec("DELETE FROM system_config WHERE key = 'budget_policy'");
+
+  if (process.env.EVOLVE_EVIDENCE_FILE) writeFileSync(process.env.EVOLVE_EVIDENCE_FILE, JSON.stringify(evidence, null, 2));
+});
