@@ -1,0 +1,17 @@
+# Cloudflare Worker that wakes Project Evolve and asks it to run the current
+# scheduler slot. Setup: see README.md in this folder.
+name = "evolve-scheduler-tick"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Every hour at :05 (UTC). Five minutes past the hour lands inside the slot the
+# server's own timer would use; duplicate triggers in one slot do nothing.
+[triggers]
+crons = ["5 * * * *"]
+
+[vars]
+# Base URL of the Project Evolve service, no trailing slash. Set this before deploying.
+EVOLVE_URL = ""
+
+# The admin token is a secret, never put it here:
+#   npx wrangler secret put EVOLVE_ADMIN_TOKEN
