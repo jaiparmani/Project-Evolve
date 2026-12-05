@@ -97,7 +97,7 @@ async function deployLocal(appDir: string): Promise<DeployResult> {
   }
 
   try {
-    await execAsync("npm install --ignore-scripts", { cwd: appDir, timeout: 120000, env: childEnv() });
+    await execAsync("npm install --include=dev --ignore-scripts", { cwd: appDir, timeout: 120000, env: childEnv() });
   } catch (e) {
     log.warn("npm install had issues: %s", (e as Error).message?.slice(0, 200));
   }

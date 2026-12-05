@@ -280,7 +280,7 @@ Rules:
   const r = await chatForTask("plan", [
     { role: "system", content: "You are a principal engineer planning feature delivery. Reply with ONLY valid JSON." },
     { role: "user", content: prompt },
-  ], { jsonMode: true, maxTokens: 6000, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
+  ], { jsonMode: true, maxTokens: 12000, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
   const d = (r as { data: Record<string, unknown> }).data;
   const milestones = (Array.isArray(d.milestones) ? d.milestones as Array<Record<string, unknown>> : []).slice(0, 6).map((m) => {
     const files = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;

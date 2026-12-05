@@ -78,7 +78,9 @@ export async function runChecks(workDir: string): Promise<Checks> {
       };
     }
     // Dependencies for tsc/build/tests. --ignore-scripts: no install hooks from agent-written package.json.
-    await runCommand("npm install --ignore-scripts --no-audit --no-fund 2>&1 || true", workDir);
+    // --include=dev: the control plane runs with NODE_ENV=production, which would otherwise skip
+    // typescript, @types/* and the test tooling, so every compile fails on untouched files.
+    await runCommand("npm install --include=dev --ignore-scripts --no-audit --no-fund 2>&1 || true", workDir);
   }
 
   let typescriptCheck: CheckResult = { passed: true, ran: false, output: "No TypeScript config found" };
