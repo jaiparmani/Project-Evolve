@@ -111,8 +111,8 @@ never reported as success.
 | `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
 | `EVOLVE_ITERATION_MINUTES` | 45 | Wall-clock limit per iteration |
 
-The Render service sets `EVOLVE_MAX_REQUESTS_PER_CYCLE=6` and a 60k token cap. Those still apply
-there until they are raised. Six requests allow one plan, up to three implement attempts and one review.
+The Render service uses 10 requests and 150k tokens per iteration (`render.yaml`, and the saved
+budget policy, which overrides env values). Daily caps stay at 60 requests and 400k tokens.
 
 ## API
 
