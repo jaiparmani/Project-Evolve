@@ -150,3 +150,18 @@ test("per-phase iteration caps can be raised and are saved with the policy", () 
   assert.equal(B.getPolicy().agentIterationCaps.review, B.defaultPolicy().agentIterationCaps.review, "other phases keep their caps");
   assert.throws(() => B.setPolicy({ agentIterationCaps: { implement: -1 } }));
 });
+
+test("implement calls ask the gateway for a strong model; overrides are saved per task", async () => {
+  const R = await import("../../src/llm/router.ts");
+  sqlite.exec("DELETE FROM system_config WHERE key = 'llm_task_models'");
+  assert.equal(R.gatewayTaskModels().implement, R.DEFAULT_GATEWAY_TASK_MODELS.implement);
+  assert.equal(R.gatewayTaskModels().plan, undefined, "other tasks let the gateway choose");
+  R.setGatewayTaskModels({ review: "some/model:free", implement: "" });
+  assert.equal(R.gatewayTaskModels().review, "some/model:free");
+  assert.equal(R.gatewayTaskModels().implement, undefined, "an empty string hands the choice back to the gateway");
+  R.setGatewayTaskModels({ implement: null });
+  assert.equal(R.gatewayTaskModels().implement, R.DEFAULT_GATEWAY_TASK_MODELS.implement);
+  assert.throws(() => R.setGatewayTaskModels({ nope: "x" }));
+  assert.throws(() => R.setGatewayTaskModels({ plan: "has space" }));
+  sqlite.exec("DELETE FROM system_config WHERE key = 'llm_task_models'");
+});

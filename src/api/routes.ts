@@ -416,6 +416,16 @@ apiRouter.get("/budget/calls", (req, res) => {
   res.json(recentCalls(parseInt(String(req.query.limit || "50"), 10) || 50));
 });
 
+apiRouter.get("/llm/models", async (_req, res) => {
+  const { gatewayTaskModels, DEFAULT_GATEWAY_TASK_MODELS } = await import("../llm/router.js");
+  res.json({ models: gatewayTaskModels(), defaults: DEFAULT_GATEWAY_TASK_MODELS });
+});
+
+apiRouter.put("/llm/models", async (req, res) => {
+  const { setGatewayTaskModels } = await import("../llm/router.js");
+  try { res.json({ ok: true, models: setGatewayTaskModels((req.body || {}) as Record<string, unknown>) }); } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
 apiRouter.put("/budget/policy", (req, res) => {
   try { res.json({ ok: true, policy: setPolicy((req.body || {}) as Partial<BudgetPolicy>) }); } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });

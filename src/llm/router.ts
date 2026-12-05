@@ -2,6 +2,7 @@ import { LLMClient, type LLMMessage, type ModelInfo } from "./openrouter.js";
 import { budgetedCall, type BudgetedResult } from "./budget.js";
 import { childLogger } from "../core/logger.js";
 import { config } from "../core/config.js";
+import { sqlite } from "../db/index.js";
 
 const log = childLogger("model-router");
 
@@ -91,6 +92,53 @@ export async function selectModel(task: TaskType): Promise<string> {
   return "openrouter/auto";
 }
 
+// ---------- Per-task models through the gateway ----------
+
+/**
+ * With no model, the gateway's OpenRouter keys use the free pool, which sends
+ * each call to a random free model; some return a few dozen tokens of prose
+ * for a code-writing prompt. Implement calls (large JSON with whole files)
+ * therefore ask for a strong free model by default. The gateway honours a
+ * requested model on OpenRouter keys; other providers use their own default.
+ * Override per task with PUT /api/llm/models (saved) or LLM_MODEL_<TASK> (env).
+ */
+export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
+  implement: "nvidia/nemotron-3-ultra-550b-a55b:free",
+};
+const TASK_MODELS_KEY = "llm_task_models";
+const TASKS: TaskType[] = ["observe", "strategize", "plan", "implement", "review", "classify", "summarize", "analyse"];
+
+export function gatewayTaskModels(): Partial<Record<TaskType, string>> {
+  const out: Partial<Record<TaskType, string>> = { ...DEFAULT_GATEWAY_TASK_MODELS };
+  for (const t of TASKS) {
+    const v = process.env[`LLM_MODEL_${t.toUpperCase()}`];
+    if (v !== undefined) out[t] = v.trim();
+  }
+  try {
+    const row = sqlite.prepare("SELECT value FROM system_config WHERE key = ?").get(TASK_MODELS_KEY) as { value: string } | undefined;
+    const saved = row ? JSON.parse(row.value) as Record<string, unknown> : {};
+    for (const t of TASKS) if (typeof saved[t] === "string") out[t] = (saved[t] as string).trim();
+  } catch { /* a corrupt saved value: defaults apply */ }
+  for (const t of TASKS) if (out[t] === "") delete out[t]; // "" = let the gateway choose
+  return out;
+}
+
+/** Save per-task models. An empty string means "let the gateway choose"; null removes the override. */
+export function setGatewayTaskModels(patch: Record<string, unknown>): Partial<Record<TaskType, string>> {
+  const row = sqlite.prepare("SELECT value FROM system_config WHERE key = ?").get(TASK_MODELS_KEY) as { value: string } | undefined;
+  let saved: Record<string, string> = {};
+  try { saved = row ? JSON.parse(row.value) : {}; } catch { saved = {}; }
+  for (const [task, model] of Object.entries(patch)) {
+    if (!TASKS.includes(task as TaskType)) throw new Error(`Unknown task: ${task}`);
+    if (model === null) { delete saved[task]; continue; }
+    if (typeof model !== "string" || model.length > 200 || /\s/.test(model.trim())) throw new Error(`Invalid model for ${task}`);
+    saved[task] = model.trim();
+  }
+  sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .run(TASK_MODELS_KEY, JSON.stringify(saved), new Date().toISOString());
+  return gatewayTaskModels();
+}
+
 /**
  * The model to ask for. Through the gateway we pin nothing unless LLM_MODEL is
  * set: the gateway picks a live model per key. Direct to OpenRouter we use the
@@ -98,7 +146,7 @@ export async function selectModel(task: TaskType): Promise<string> {
  * models in turn multiplied every failure into several billed requests.
  */
 async function modelForTask(task: TaskType): Promise<string> {
-  if (config.llm.provider === "gateway" && config.llm.gateway.token) return config.llm.model || "";
+  if (config.llm.provider === "gateway" && config.llm.gateway.token) return gatewayTaskModels()[task] || config.llm.model || "";
   if (config.llm.model) return config.llm.model;
   const prefs = MODEL_PREFERENCES[task] || MODEL_PREFERENCES.classify;
   const available = await getAvailableModels();
