@@ -170,7 +170,9 @@ function finishAttempt(id: string, status: "succeeded" | "failed" | "retrying", 
 }
 
 function correctableFailures(milestoneId: string): number {
-  return (sqlite.prepare("SELECT count(*) AS n FROM delivery_attempts WHERE milestone_id = ? AND status = 'failed' AND failure_class = 'correctable'").get(milestoneId) as { n: number }).n;
+  // A reply with no usable changes (a free model answering with prose) says nothing about the
+  // milestone, so it doesn't count towards blocking it.
+  return (sqlite.prepare("SELECT count(*) AS n FROM delivery_attempts WHERE milestone_id = ? AND status = 'failed' AND failure_class = 'correctable' AND coalesce(error, '') NOT LIKE 'no_changes:%'").get(milestoneId) as { n: number }).n;
 }
 
 function attemptHistory(milestoneId: string): string[] {
@@ -436,6 +438,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
   const maxCorrections = retryPolicy("correctable").maxAttempts;
   let corrections = 0;
   let transient = 0;
+  const touched = new Set<string>(); // files earlier attempts in this run changed
   let feedback: Parameters<typeof build>[2] = m.last_error
     ? { rejectionReason: "The previous iteration did not finish this milestone", feedback: m.last_error, attempt: m.attempts, history: attemptHistory(m.id) }
     : undefined;
@@ -457,7 +460,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
 
     let built: Awaited<ReturnType<typeof build>>;
     try {
-      built = await deps.implement(ctx.worktree.buildDir, plan, feedback);
+      built = await deps.implement(ctx.worktree.buildDir, withContextFiles(plan, ctx.worktree.buildDir, touched, feedback?.feedback), feedback);
     } catch (e) {
       const f = classifyFailure(e);
       finishAttempt(attemptId, f.failureClass === "transient" ? "retrying" : "failed", f);
@@ -468,6 +471,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
     let failure: ClassifiedFailure | null = null;
     let report: VerificationReport | null = null;
     let patch = "";
+    for (const f of built.filesChanged) touched.add(f);
     if (!built.filesChanged.length) {
       failure = { failureClass: "correctable", code: "no_changes", message: built.log || "The engineer produced no file changes" };
       transition(ctx.id, "VALIDATION_FAILED", failure.code);
@@ -612,6 +616,27 @@ async function commitAndRecord(ctx: Ctx, m: MilestoneRow, report: VerificationRe
 
   transition(ctx.id, "ITERATION_SUCCEEDED", { sha: sha!, featureCompleted, pushed: push.success }, { commit_sha: sha! });
   return { iterationId: ctx.id, status: "SUCCEEDED", featureId: feature.id, milestoneId: m.id, commitSha: sha!, report };
+}
+
+/**
+ * A correction must see the code it is fixing: besides the planned files, show
+ * the engineer every file the error output names and every file an earlier
+ * attempt changed (they persist in the worktree). Only existing app files.
+ */
+export function withContextFiles<P extends { filesToModify?: string[]; filesToCreate?: string[] }>(
+  plan: P, appDir: string, touched: Iterable<string>, errorText?: string,
+): P {
+  const known = new Set([...(plan.filesToModify ?? []), ...(plan.filesToCreate ?? [])]);
+  const extra: string[] = [];
+  const add = (f: string) => {
+    const rel = f.replace(/^\.\//, "");
+    if (known.has(rel) || extra.includes(rel) || rel.includes("..") || rel.startsWith("node_modules/")) return;
+    if (existsSync(resolve(appDir, rel))) extra.push(rel);
+  };
+  for (const f of touched) add(f);
+  for (const m of (errorText ?? "").matchAll(/(?:^|[\s'"(/])((?:src|test|tests|public|lib)\/[\w./-]+\.(?:ts|tsx|mts|js|mjs|cjs|json|html|css))/gm)) add(m[1]);
+  if (!extra.length) return plan;
+  return { ...plan, filesToModify: [...(plan.filesToModify ?? []), ...extra.slice(0, 12)] };
 }
 
 const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30).replace(/-[a-z0-9]*$/, (m) => (m.length < 5 ? "" : m)).replace(/-$/, "") || "feature";

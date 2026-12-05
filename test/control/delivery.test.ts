@@ -509,3 +509,16 @@ test("rootCause keeps actual vs expected and the location of a failing node test
   assert.ok(!cause.includes("node:internal") && !cause.includes("ok 3"), cause);
   assert.equal(rootCause(cause), cause, "condensing twice changes nothing");
 });
+
+test("a correction is shown the files its error names and the files earlier attempts changed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctx-"));
+  for (const f of ["src/kanban/store.ts", "src/server.ts", "test/kanbanApi.test.mjs", "src/planned.ts"]) {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), "x");
+  }
+  const plan = { title: "t", filesToModify: ["src/planned.ts"], filesToCreate: [] as string[] };
+  const err = "Type errors:\nsrc/kanban/store.ts(33,5): error TS2322: nope\nlocation: '/w/app/test/kanbanApi.test.mjs:30:1'\nsrc/missing.ts(1,1): error";
+  const out = E.withContextFiles(plan, dir, ["src/server.ts", "src/planned.ts"], err);
+  assert.deepEqual(out.filesToModify, ["src/planned.ts", "src/server.ts", "src/kanban/store.ts", "test/kanbanApi.test.mjs"]);
+  assert.equal(E.withContextFiles(plan, dir, [], ""), plan, "nothing extra: the plan is unchanged");
+});

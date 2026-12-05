@@ -42,7 +42,8 @@ export interface MilestoneSpec {
 }
 
 /** A milestone that has failed this many attempts (across iterations) is blocked. */
-export const MAX_MILESTONE_ATTEMPTS = 8;
+/** Failed attempts (across runs) before a milestone is blocked; each run also stops after EVOLVE_MAX_CORRECTIONS. */
+export const MAX_MILESTONE_ATTEMPTS = 16;
 /** A feature whose milestones were blocked this many times is blocked. */
 export const MAX_FEATURE_FAILURES = 3;
 
