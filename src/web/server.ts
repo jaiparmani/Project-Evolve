@@ -60,9 +60,6 @@ app.listen(config.server.port, () => {
 });
 
 async function boot() {
-  const { loadEvolutionModeFromDb } = await import("../worker/state.js");
-  await loadEvolutionModeFromDb();
-
   const { lockStatus, ITERATION_LOCK } = await import("../core/lock.js");
   const { recoverAbandonedRuns, startScheduler } = await import("../core/scheduler.js");
 
@@ -76,6 +73,8 @@ async function boot() {
         .set({ status: "failed", phase: "failed", completedAt: new Date().toISOString(), errorMessage: "Orphaned by redeploy", lessonsLearned: "Cycle was interrupted by a server restart" } as never)
         .where(eq(schema.evolutionCycles.status, "running"));
       const abandoned = recoverAbandonedRuns();
+      const { recoverOpenSteps } = await import("../core/steps.js");
+      recoverOpenSteps();
       log.info({ abandonedRuns: abandoned }, "Cleaned up orphaned running cycles");
     } catch (e) { log.warn({ error: (e as Error).message }, "Failed to clean up orphaned cycles"); }
   } else {

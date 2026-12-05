@@ -1,9 +1,21 @@
+/**
+ * Strategist: refills an empty backlog. It is not part of a normal iteration
+ * (selection is deterministic, from the backlog). It runs only when nothing in
+ * the backlog is eligible for the current mode, and at most once a day (see
+ * refillAllowed in core/idea-queue.ts).
+ *
+ * One call proposes a few candidates and picks one; the pick comes with the
+ * full backlog contract (user problem, outcome, acceptance criteria, test
+ * plan, steps) so it can be built without a separate planning call. Nothing is
+ * invented when the model fails or proposes only duplicates: the iteration
+ * ends with nothing built.
+ */
 import { chatForTask } from "../llm/router.js";
 import { db, schema } from "../db/index.js";
-import { eq, desc } from "drizzle-orm";
 import { childLogger } from "../core/logger.js";
 import { nanoid } from "nanoid";
-import { getEvolutionMode } from "../worker/state.js";
+import { getOperatingMode, kindsFor, kindOf, normaliseKind, type Kind } from "../core/modes.js";
+import { findDuplicate, contractFrom, type IdeaAnalysis } from "../core/idea-queue.js";
 
 const log = childLogger("strategist");
 
@@ -17,16 +29,24 @@ interface Observation {
   verified?: boolean;
 }
 
-interface Idea {
+export interface Idea {
   title: string;
   description: string;
   category: string;
+  kind?: Kind;
   impact: number;
   confidence: number;
   effort: number;
   strategicValue: number;
   reason: string;
   addressesObservation?: string;
+  /** Backlog contract; required for the selected idea. */
+  userProblem?: string;
+  expectedOutcome?: string;
+  spec?: string[];
+  acceptance?: string[];
+  testPlan?: string[];
+  definitionOfDone?: string;
 }
 
 interface DismissedFinding {
@@ -34,13 +54,47 @@ interface DismissedFinding {
   reason: string;
 }
 
-interface StrategyResult {
+export interface StrategyResult {
   ideas: Idea[];
   selectedIdea: Idea | null;
   selectionReason: string;
   dismissedFindings: DismissedFinding[];
   flaggedForReview: boolean;
   noActionJustification?: string;
+  /** The selected idea's backlog row, with its contract stored as analysis. */
+  selectedIdeaId?: string;
+}
+
+const MODE_FOCUS: Record<string, string> = {
+  feature: "Propose NEW user-facing features, or substantial enhancements of existing features that solve a stated user problem. No cosmetic-only changes.",
+  enhancement: "Propose features, enhancements, or reliability/performance/accessibility/testing work with a clear user benefit.",
+  optimisation: "Any kind is allowed, including refactoring and architecture, as long as the benefit is concrete.",
+};
+
+const num = (v: unknown, f: number) => { const n = Number(v); return Number.isFinite(n) ? Math.min(10, Math.max(1, n)) : f; };
+const list = (v: unknown) => (Array.isArray(v) ? v.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 10) : []);
+
+function cleanIdea(raw: unknown): Idea | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const title = String(r.title || "").trim().slice(0, 200);
+  if (!title) return null;
+  const category = String(r.category || "feature");
+  return {
+    title,
+    description: String(r.description || title).slice(0, 4000),
+    category,
+    kind: normaliseKind(r.kind) ?? kindOf({ category }),
+    impact: num(r.impact, 6), confidence: num(r.confidence, 6), effort: num(r.effort, 5), strategicValue: num(r.strategicValue, 6),
+    reason: String(r.reason || "").slice(0, 500),
+    addressesObservation: r.addressesObservation ? String(r.addressesObservation) : undefined,
+    userProblem: r.userProblem ? String(r.userProblem).slice(0, 600) : undefined,
+    expectedOutcome: r.expectedOutcome ? String(r.expectedOutcome).slice(0, 600) : undefined,
+    spec: list(r.spec),
+    acceptance: list(r.acceptance),
+    testPlan: list(r.testPlan),
+    definitionOfDone: r.definitionOfDone ? String(r.definitionOfDone).slice(0, 600) : undefined,
+  };
 }
 
 export async function strategize(
@@ -51,320 +105,125 @@ export async function strategize(
     appSummary: string;
     qualityScore: number;
     qualityDimensions?: Record<string, unknown>;
-    roadmap?: {
-      currentStageId: string;
-      currentStageName: string;
-      currentStageGoals: string[];
-      stageProgress: Array<{ id: string; name: string; percentComplete: number; isComplete: boolean }>;
-      overallProgress: number;
-      failingGates: string[];
-    };
   }
 ): Promise<StrategyResult> {
-  log.info({ projectId, cycleId }, "Starting strategy");
+  const mode = getOperatingMode();
+  const allowedKinds = kindsFor(mode);
+  log.info({ projectId, cycleId, mode }, "Refilling the backlog");
+  if (!allowedKinds.length) throw new Error("Operating mode is paused: nothing may be proposed");
 
-  const previousIdeas = await db
-    .select()
-    .from(schema.ideas)
-    .where(eq(schema.ideas.projectId, projectId))
-    .orderBy(desc(schema.ideas.createdAt))
-    .limit(20);
+  // Titles already shipped, rejected, blocked or waiting: never propose these again.
+  const known = await db.select({ title: schema.ideas.title, status: schema.ideas.status }).from(schema.ideas);
+  const avoid = known
+    .filter((k) => ["shipped", "dismissed", "blocked", "failed", "queued", "building", "selected"].includes(String(k.status)))
+    .map((k) => `${k.title} (${k.status})`)
+    .slice(-60);
 
-  const recentlyAttempted = previousIdeas
-    .filter((i) => i.status === "implemented" || i.status === "rejected")
-    .map((i) => `${i.title} (${i.status})`)
-    .join(", ");
+  const prompt = `You are the product strategist for a self-evolving web app (vanilla HTML/CSS/JS served by a small Node server).
+The backlog is empty. Propose what to build next.
 
-  const highSeverityCount = observations.observations.filter(
-    (o) => o.severity === "high" || o.severity === "critical"
-  ).length;
-  const verifiedHighCount = observations.observations.filter(
-    (o) => (o.severity === "high" || o.severity === "critical") && o.verified
-  ).length;
-
-  const roadmap = observations.roadmap;
-  const nextGate = roadmap?.failingGates?.[0] || null;
-  const mode = getEvolutionMode();
-  log.info({ mode }, "Evolution mode");
-
-  let roadmapSection = "";
-  if (mode === "features") {
-    roadmapSection = `
-EVOLUTION MODE: FEATURES
-You are in FEATURES mode. Ignore foundation gates and roadmap stages.
-Focus ONLY on adding visible, user-facing features to the application:
-- Add interactive UI elements (buttons, forms, dynamic content)
-- Add new pages or views
-- Add API endpoints that do something useful
-- Add animations, transitions, visual improvements
-- Add a useful feature (todo list, dashboard, calculator, weather, clock, etc.)
-
-The goal is to make the app MORE INTERESTING and FUNCTIONAL for users.
-Pick the BIGGEST, most impressive feature you can ship in one cycle. Prefer bold multi-file additions over small tweaks.
-`;
-  } else if (mode === "quality") {
-    roadmapSection = `
-EVOLUTION MODE: QUALITY
-Focus on code quality, testing, security, and accessibility.
-`;
-  } else if (mode === "polish") {
-    roadmapSection = `
-EVOLUTION MODE: POLISH
-Focus on visual design, UX, responsive layout, and documentation.
-`;
-  } else if (roadmap) {
-    roadmapSection = `
-EVOLUTION ROADMAP:
-Current Stage: ${roadmap.currentStageName} (overall progress: ${roadmap.overallProgress}%)
-
-THE MOST IMPORTANT THING RIGHT NOW:
-Your #1 priority is to pass the NEXT failing gate. Pick the FIRST one and make it pass:
-${roadmap.failingGates.length > 0 ? roadmap.failingGates.map((g: string, i: number) => `  ${i === 0 ? ">>> " : "    "}${i + 1}. ${g}`).join("\n") : "  All gates pass!"}
-
-Stage Goals:
-${roadmap.currentStageGoals.map((g: string) => `  - ${g}`).join("\n")}
-
-CRITICAL RULE: Your selected idea MUST target the first failing gate listed above. Do NOT skip to later gates or other stages. One gate at a time.
-`;
-  }
-
-  const prompt = `You are a product strategist for a self-improving application.
+OPERATING MODE: ${mode.toUpperCase()}. Allowed kinds: ${allowedKinds.join(", ")}.
+${MODE_FOCUS[mode] || ""}
 
 APPLICATION SUMMARY: ${observations.appSummary}
 QUALITY SCORE: ${observations.qualityScore}/100
-QUALITY DIMENSIONS: ${JSON.stringify(observations.qualityDimensions || {})}
-${roadmapSection}
-OBSERVATIONS (${observations.observations.length} total, ${highSeverityCount} high/critical, ${verifiedHighCount} verified high/critical):
-${observations.observations.map((o) => {
-  const prefix = o.verified ? "[VERIFIED]" : "[HYPOTHESIS]";
-  const conf = o.confidence !== undefined ? ` (confidence: ${o.confidence})` : "";
-  const file = o.filePath ? ` in ${o.filePath}` : "";
-  return `- ${prefix} [${o.severity}] ${o.category}: ${o.description}${file}${conf}`;
-}).join("\n")}
 
-RECENTLY ATTEMPTED (do not repeat):
-${recentlyAttempted || "None"}
+FACTS FROM AUTOMATED CHECKS:
+${observations.observations.slice(0, 15).map((o) => `- [${o.severity}] ${o.category}: ${o.description}${o.filePath ? ` (${o.filePath})` : ""}`).join("\n") || "- none"}
+
+ALREADY DONE, REJECTED OR PLANNED (never propose these or near-duplicates):
+${avoid.map((a) => `- ${a}`).join("\n") || "- nothing yet"}
 
 RULES:
-1. Generate up to 5 candidate improvements. Each must reference a specific observation it addresses.
-2. Choose the single most valuable one based on: Priority = Impact × Confidence × Strategic Value. Effort is NOT a penalty — large, ambitious changes are encouraged.
-3. VERIFIED high-severity issues MUST be addressed — you cannot silently skip them.
-4. For EVERY high/critical observation you do NOT address, provide an explicit reason in "dismissedFindings".
-5. If you genuinely believe no change is warranted, set selectedIdea to null and provide detailed evidence in "noActionJustification".
-6. Prefer improvements backed by verified observations over hypothetical ones.
+1. Propose up to 4 candidates, each of an allowed kind, each solving a concrete user problem.
+2. Pick the single most valuable one. Priority = impact × confidence × strategic value.
+3. The selected idea MUST include the full contract: userProblem, expectedOutcome, spec (3-8 concrete steps naming files), acceptance (3-5 observable checks), testPlan (2-5 checks that can be run or verified), definitionOfDone.
+4. If nothing worthwhile and new is left, set selectedIdea to null and explain in noActionJustification.
 
-Return JSON:
+Reply with ONLY JSON:
 {
-  "ideas": [
-    {
-      "title": "Short title",
-      "description": "What to do and why, with specific file paths",
-      "category": "ui|feature|architecture|performance|security|testing|ux|design",
-      "impact": 1-10,
-      "confidence": 1-10,
-      "effort": 1-10,
-      "strategicValue": 1-10,
-      "reason": "Why this matters — cite the observation",
-      "addressesObservation": "Which observation this fixes",
-      "advancesStageGoal": "Which roadmap stage goal this advances (copy exact text)"
-    }
-  ],
-  "selectedIdea": { same shape as above } or null,
-  "selectionReason": "Why this was chosen over others",
-  "dismissedFindings": [
-    { "observation": "The high-severity finding", "reason": "Why it was not addressed this cycle" }
-  ],
-  "flaggedForReview": true if high-severity issues exist but no action taken,
-  "noActionJustification": "Only if selectedIdea is null — detailed evidence that no change improves the app"
+  "ideas": [{ "title": "...", "description": "...", "kind": "${allowedKinds.join("|")}", "category": "feature|ui|ux|performance|accessibility|testing|architecture|design",
+              "impact": 1-10, "confidence": 1-10, "effort": 1-10, "strategicValue": 1-10, "reason": "..." }],
+  "selectedIdea": { same fields, plus "userProblem", "expectedOutcome", "spec": [], "acceptance": [], "testPlan": [], "definitionOfDone" } or null,
+  "selectionReason": "...",
+  "noActionJustification": "only when selectedIdea is null"
 }`;
 
-  let raw: Record<string, unknown> = {};
-  try {
-    const result = await chatForTask("strategize", [
-      { role: "system", content: "You are a thoughtful product strategist. Every decision must be justified. Reply with ONLY valid JSON." },
-      { role: "user", content: prompt },
-    ], { jsonMode: true, timeoutMs: 90_000 });
-    raw = (result as { data: Record<string, unknown> }).data;
-  } catch (llmErr) {
-    // No deterministic stand-in ideas: an iteration without a real strategy
-    // must stop rather than build filler (Phase 1 fail-closed rule).
-    log.warn({ error: (llmErr as Error).message }, "Strategist LLM call failed — stopping the iteration");
-    throw llmErr;
+  // No deterministic stand-in ideas: if this fails the iteration stops.
+  const result = await chatForTask("strategize", [
+    { role: "system", content: "You are a thoughtful product strategist. Reply with ONLY valid JSON." },
+    { role: "user", content: prompt },
+  ], { jsonMode: true, timeoutMs: 90_000, maxTokens: 4096 });
+  const raw = ((result as { data: Record<string, unknown> }).data) || {};
+
+  const ideas: Idea[] = [];
+  const dropped: string[] = [];
+  for (const c of [raw.selectedIdea, ...(Array.isArray(raw.ideas) ? raw.ideas : [])]) {
+    const idea = cleanIdea(c);
+    if (!idea) continue;
+    if (ideas.some((i) => i.title.toLowerCase() === idea.title.toLowerCase())) {
+      // The selected idea usually repeats in the list; keep the richer copy.
+      continue;
+    }
+    if (!allowedKinds.includes(idea.kind!)) { dropped.push(`${idea.title} (kind ${idea.kind} not allowed in ${mode} mode)`); continue; }
+    const dup = await findDuplicate(idea.title);
+    if (dup) { dropped.push(`${idea.title} (duplicate of "${dup.title}", ${dup.status})`); continue; }
+    ideas.push(idea);
   }
+  if (dropped.length) log.info({ dropped }, "Dropped proposals");
+
+  const selectedTitle = cleanIdea(raw.selectedIdea)?.title.toLowerCase();
+  const selectedIdea = ideas.find((i) => i.title.toLowerCase() === selectedTitle) ?? null;
 
   const data: StrategyResult = {
-    ideas: Array.isArray(raw.ideas) ? raw.ideas as Idea[] : [],
-    selectedIdea: raw.selectedIdea as Idea | null,
+    ideas,
+    selectedIdea,
     selectionReason: String(raw.selectionReason || ""),
-    dismissedFindings: Array.isArray(raw.dismissedFindings) ? raw.dismissedFindings as DismissedFinding[] : [],
+    dismissedFindings: [],
     flaggedForReview: false,
-    noActionJustification: raw.noActionJustification ? String(raw.noActionJustification) : undefined,
+    noActionJustification: selectedIdea ? undefined
+      : raw.noActionJustification ? String(raw.noActionJustification)
+      : dropped.length ? `Every proposal was a duplicate or out of mode: ${dropped.join("; ")}` : "The strategist selected nothing",
   };
 
-  if (!data.selectedIdea && data.ideas.length > 0) {
-    const best = data.ideas.reduce((a, b) => {
-      const scoreA = a.impact * a.confidence * a.strategicValue;
-      const scoreB = b.impact * b.confidence * b.strategicValue;
-      return scoreB > scoreA ? b : a;
-    });
-    data.selectedIdea = best;
-    data.selectionReason = `Auto-selected highest-scored idea (LLM returned no selection)`;
-    log.warn({ selected: best.title }, "LLM returned no selectedIdea — auto-selecting best idea");
-  }
-
-  // If no idea selected in features mode, pick a concrete feature
-  if (!data.selectedIdea && mode === "features") {
-    const featureIdeas: Idea[] = [
-      {
-        title: "Add interactive status dashboard with live clock",
-        description: "Add a live clock, server uptime display, and a button to check server health. Add JavaScript interactivity with fetch() calls to the /health endpoint.",
-        category: "feature",
-        impact: 9, confidence: 10, effort: 3, strategicValue: 9,
-        reason: "Adds visible interactivity — the app does something users can see",
-      },
-      {
-        title: "Add a visitor counter and greeting",
-        description: "Add a visitor counter that increments on each page load (using an in-memory counter on the server with a new GET /api/visitors endpoint). Show a greeting based on time of day.",
-        category: "feature",
-        impact: 8, confidence: 10, effort: 3, strategicValue: 8,
-        reason: "Adds a data layer and dynamic content",
-      },
-      {
-        title: "Add dark/light theme toggle with smooth transitions",
-        description: "Add a theme toggle button that switches between dark and light mode with CSS transitions. Save preference in localStorage.",
-        category: "ui",
-        impact: 7, confidence: 10, effort: 2, strategicValue: 7,
-        reason: "Adds interactivity and user preference persistence",
-      },
-      {
-        title: "Add navigation with multiple pages",
-        description: "Add a navigation bar with Home, About, and Status pages. Use client-side routing or separate HTML pages served by the Express server.",
-        category: "feature",
-        impact: 8, confidence: 9, effort: 4, strategicValue: 8,
-        reason: "Transforms from single-page to multi-page app",
-      },
-    ];
-    // Pick one that hasn't been attempted
-    const attempted = new Set(
-      (await db.select().from(schema.ideas).where(eq(schema.ideas.projectId, projectId)).orderBy(desc(schema.ideas.createdAt)).limit(20))
-        .filter(i => i.status === "implemented" || i.status === "rejected")
-        .map(i => i.title)
-    );
-    const fresh = featureIdeas.find(i => !attempted.has(i.title)) || featureIdeas[0];
-    data.ideas.push(fresh);
-    data.selectedIdea = fresh;
-    data.selectionReason = `Features mode: auto-selected "${fresh.title}"`;
-    log.info({ selected: fresh.title }, "Features mode — auto-selecting feature idea");
-  }
-
-  // If no idea selected, target the first failing gate directly
-  if (!data.selectedIdea && nextGate) {
-    const gateIdeas: Record<string, Idea> = {
-      "tsconfig.json exists": {
-        title: "Add tsconfig.json for TypeScript support",
-        description: "Create a tsconfig.json file in the app directory with a basic configuration for a Node.js web app. This is the first step toward type safety.",
-        category: "architecture",
-        impact: 8, confidence: 10, effort: 2, strategicValue: 9,
-        reason: "Required to pass the Foundation stage tsconfig gate",
-      },
-      "Test script exists": {
-        title: "Add a test script to package.json",
-        description: "Add a simple test framework (vitest or jest) and create at least one basic test that verifies the server responds to requests. Update package.json scripts.test.",
-        category: "testing",
-        impact: 8, confidence: 9, effort: 3, strategicValue: 9,
-        reason: "Required to pass the Foundation stage test gate",
-      },
-      "Server has error handling": {
-        title: "Add error handling to the server",
-        description: "Add try/catch blocks around route handlers in server.js and add process.on('uncaughtException') and process.on('unhandledRejection') handlers.",
-        category: "architecture",
-        impact: 8, confidence: 10, effort: 2, strategicValue: 9,
-        reason: "Required to pass the Foundation stage error handling gate",
-      },
-      "TypeScript compiles without errors": {
-        title: "Fix TypeScript compilation errors",
-        description: "Fix all TypeScript errors reported by tsc --noEmit so the project compiles cleanly.",
-        category: "architecture",
-        impact: 8, confidence: 9, effort: 4, strategicValue: 9,
-        reason: "Required to pass the Foundation stage TypeScript compilation gate",
-      },
-    };
-
-    // Match the gate description to a predefined idea
-    const matchedKey = Object.keys(gateIdeas).find(k => nextGate.includes(k));
-    if (matchedKey) {
-      const fallbackIdea = gateIdeas[matchedKey];
-      data.ideas.push(fallbackIdea);
-      data.selectedIdea = fallbackIdea;
-      data.selectionReason = `Auto-targeting first failing gate: ${nextGate}`;
-      log.info({ selected: fallbackIdea.title, gate: nextGate }, "Auto-targeting failing gate");
-    }
-  }
-
-  if (!data.selectedIdea && highSeverityCount > 0) {
-    const highObs = observations.observations.find((o) => o.severity === "high" || o.severity === "critical");
-    if (highObs) {
-      const fallbackIdea: Idea = {
-        title: `Fix: ${highObs.description.slice(0, 60)}`,
-        description: highObs.details || highObs.description,
-        category: highObs.category as Idea["category"],
-        impact: 8,
-        confidence: highObs.confidence ?? 7,
-        effort: 5,
-        strategicValue: 8,
-        reason: `Auto-selected: highest severity finding`,
-        addressesObservation: highObs.description,
-      };
-      data.ideas.push(fallbackIdea);
-      data.selectedIdea = fallbackIdea;
-      data.selectionReason = "Auto-selected: LLM returned no ideas, picked highest severity observation";
-      log.warn({ selected: fallbackIdea.title }, "No ideas from LLM — auto-creating from highest severity observation");
-    }
-  }
-
-  if (!data.selectedIdea && verifiedHighCount > 0) {
-    data.flaggedForReview = true;
-    log.warn(
-      { verifiedHighCount, dismissed: data.dismissedFindings.length },
-      "FLAGGED: High-severity verified issues exist but no action was selected"
-    );
-  }
-
-  if (raw.flaggedForReview === true) {
-    data.flaggedForReview = true;
-  }
-
   const now = new Date().toISOString();
-
-  for (const idea of data.ideas) {
-    const score = idea.impact * idea.confidence * idea.strategicValue;
+  for (const idea of ideas) {
+    const id = nanoid();
+    const isSelected = idea === selectedIdea;
+    const analysis: IdeaAnalysis | null = isSelected
+      ? {
+          summary: idea.description,
+          spec: idea.spec || [],
+          acceptance: idea.acceptance || [],
+          risks: [],
+          verdict: "build",
+          verdictReason: data.selectionReason.slice(0, 300) || "Selected by the strategist",
+          ...contractFrom(idea),
+        }
+      : null;
     await db.insert(schema.ideas).values({
-      id: nanoid(),
+      id,
       projectId,
       cycleId,
       title: idea.title,
       description: idea.description,
       category: idea.category,
+      kind: idea.kind,
       impact: idea.impact,
       confidence: idea.confidence,
       effort: idea.effort,
       strategicValue: idea.strategicValue,
-      priorityScore: score,
-      status: data.selectedIdea && idea.title === data.selectedIdea.title ? "selected" : "proposed",
+      priorityScore: idea.impact * idea.confidence * idea.strategicValue,
+      status: isSelected ? "building" : "proposed",
+      source: "system",
+      analysis: analysis ? JSON.stringify(analysis) : null,
       reason: idea.reason,
       createdAt: now,
+      updatedAt: now,
     });
+    if (isSelected) data.selectedIdeaId = id;
   }
 
-  log.info(
-    {
-      selected: data.selectedIdea?.title || "none",
-      ideas: data.ideas.length,
-      flagged: data.flaggedForReview,
-      dismissed: data.dismissedFindings.length,
-    },
-    "Strategy complete"
-  );
-
+  log.info({ selected: selectedIdea?.title || "none", ideas: ideas.length }, "Refill complete");
   return data;
 }

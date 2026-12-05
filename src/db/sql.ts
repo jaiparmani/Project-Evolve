@@ -264,6 +264,23 @@ CREATE TABLE IF NOT EXISTS scheduler_runs (
 CREATE INDEX IF NOT EXISTS idx_scheduler_runs_started ON scheduler_runs(started_at);
 `;
 
+/** Phase 2: checkpoints for each step of an iteration (state machine history). */
+export const PHASE2_SQL = `
+CREATE TABLE IF NOT EXISTS iteration_steps (
+  id TEXT PRIMARY KEY,
+  iteration_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  step TEXT NOT NULL,
+  status TEXT NOT NULL,
+  llm_calls INTEGER DEFAULT 0,
+  detail TEXT,
+  error TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_iteration_steps_iteration ON iteration_steps(iteration_id);
+`;
+
 /** Run a multi-statement DDL string one statement at a time. */
 export function applySql(sqlite: { exec(sql: string): unknown }, ddl: string) {
   for (const stmt of ddl.split(";").filter((s) => s.trim())) sqlite.exec(stmt + ";");
