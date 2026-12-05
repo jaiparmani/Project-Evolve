@@ -10,6 +10,7 @@
 import { execFileSync } from "child_process";
 import type { Checks } from "../agents/critic.js";
 import { correctable, rootCause, type ClassifiedFailure } from "./retry.js";
+import { brokenPaths, type RuntimeProbe } from "./runtime.js";
 
 export type FileKind = "source" | "test" | "style" | "docs" | "config" | "lockfile" | "generated" | "other";
 
@@ -172,12 +173,15 @@ export function verifyChange(input: {
   baseline: Checks | null;
   plannedFiles: string[];
   goalTexts: string[];
+  /** The built app started and its pages requested (runtime evidence). */
+  runtime?: RuntimeProbe | null;
+  baselineRuntime?: RuntimeProbe | null;
 }): VerificationReport {
   const { diff, checks, baseline } = input;
   const out: CheckOutcome[] = [];
   // Several checks can fail at once; report the one that explains the others
   // (a syntax error also fails the tests, so "compile" wins).
-  const PRIORITY = ["compile", "build", "no_changes", "tests", "regression", "absolute_urls", "not_substantive", "missing_tests", "irrelevant"];
+  const PRIORITY = ["compile", "build", "no_changes", "runtime", "tests", "regression", "absolute_urls", "not_substantive", "missing_tests", "irrelevant"];
   const found: ClassifiedFailure[] = [];
   const fail = (f: ClassifiedFailure) => { found.push(f); };
 
@@ -242,6 +246,21 @@ export function verifyChange(input: {
   out.push({ id: "mount_safe", name: "Works under the /app mount", passed: absolute.length === 0,
     detail: absolute.length ? `Absolute URLs in client code (use relative ones, e.g. "api/x", "todos/app.js"):\n${absolute.slice(0, 8).join("\n")}` : "Client code uses relative URLs" });
   if (absolute.length) fail(correctable("absolute_urls", out[out.length - 1].detail));
+
+  // 6b. Runtime evidence: the built app starts and serves its pages (as in production).
+  // Only paths that work on the untouched code (or are new) can block.
+  if (input.runtime && input.runtime.ran) {
+    const rt = input.runtime;
+    const wasBroken = new Set(input.baselineRuntime?.started ? brokenPaths(input.baselineRuntime).map((r) => r.path) : []);
+    const broken = rt.started ? brokenPaths(rt).filter((r) => !wasBroken.has(r.path)) : [];
+    const ok = rt.started ? broken.length === 0 : !!(input.baselineRuntime && input.baselineRuntime.ran && !input.baselineRuntime.started);
+    const serverLog = rootCause(rt.log, 30);
+    out.push({ id: "runtime", name: "Runs and serves its pages", passed: ok,
+      detail: !rt.started ? `The app did not start: ${rt.reason}\n${serverLog}`
+        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.status ?? r.error}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
+        : `Started; ${rt.results.map((r) => `${r.path} ${r.status}`).join(", ")}` });
+    if (!ok) fail(correctable("runtime", out[out.length - 1].detail));
+  }
 
   // 7. No regression: nothing that passed on the untouched code fails now.
   const regressed: string[] = [];

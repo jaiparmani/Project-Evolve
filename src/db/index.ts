@@ -37,6 +37,14 @@ try {
   console.warn("version_snapshots migration failed:", (e as Error).message);
 }
 
+// milestones.scope_reduced: the recovery agent shrank this milestone once (never again, so scope can't shrink to nothing).
+try {
+  const cols = new Set((sqlite.prepare("PRAGMA table_info(milestones)").all() as Array<{ name: string }>).map((c) => c.name));
+  if (cols.size && !cols.has("scope_reduced")) sqlite.exec("ALTER TABLE milestones ADD COLUMN scope_reduced INTEGER DEFAULT 0");
+} catch (e) {
+  console.warn("milestones migration failed:", (e as Error).message);
+}
+
 const IDEA_COLUMNS: Record<string, string> = {
   source: "TEXT DEFAULT 'system'",
   analysis: "TEXT",

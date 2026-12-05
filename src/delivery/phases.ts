@@ -26,12 +26,13 @@ export interface AttemptRow { attempt: number; operation: string; status: string
 export interface LlmRow { agent: string; model?: string | null; status: string; http_status?: number | null; input_tokens?: number | null; output_tokens?: number | null; duration_ms?: number | null; error?: string | null; created_at: string }
 
 const SUCCESS = new Set(["ITERATION_SUCCEEDED", "ITERATION_PARTIAL", "NO_WORK"]);
-const TERMINAL = new Set(["ITERATION_SUCCEEDED", "ITERATION_PARTIAL", "ITERATION_FAILED", "RETRY_SCHEDULED", "BUDGET_EXHAUSTED", "CANCELLED", "NO_WORK"]);
+const TERMINAL = new Set(["ITERATION_SUCCEEDED", "ITERATION_PARTIAL", "ITERATION_FAILED", "ITERATION_BLOCKED", "RETRY_SCHEDULED", "BUDGET_EXHAUSTED", "CANCELLED", "NO_WORK"]);
 
 const RESULT_NAMES: Record<string, string> = {
   ITERATION_SUCCEEDED: "Delivered",
   ITERATION_PARTIAL: "Partly delivered",
   ITERATION_FAILED: "Failed",
+  ITERATION_BLOCKED: "Blocked: needs attention",
   RETRY_SCHEDULED: "Retry scheduled",
   BUDGET_EXHAUSTED: "Stopped: LLM budget used up",
   CANCELLED: "Cancelled",
@@ -156,11 +157,29 @@ export function buildPhases(input: {
         p = cur ?? open("start", "Start", "orchestrator", t.at);
         if (s === "RETRY" && o.transient) p.output.push(`Temporary ${str(o.transient)} error; trying again in ${Math.round(Number(o.delayMs) / 1000)}s`);
         break;
-      case "CORRECTION":
-        p = cur ?? open("start", "Start", "orchestrator", t.at);
-        if (o.rootCause) p.output.push(`Root cause: ${str(o.rootCause)}`);
-        if (o.strategy) p.output.push(`Next attempt will: ${str(o.strategy)}`);
+      case "RECOVERY":
+        p = open(`recovery-${t.at}`, o.mode === "reduce" ? "Recovery · reduce scope" : "Recovery · diagnose", "recovery", t.at,
+          `Why: ${str(o.reason) || "repeated failure"}`);
         break;
+      case "SCOPE_REDUCED": {
+        p = cur ?? open(`recovery-${t.at}`, "Recovery · reduce scope", "recovery", t.at);
+        p.summary = `Reduced to "${str(o.milestone)}"`;
+        p.output.push(`Now delivering: ${str(o.milestone)}`);
+        (Array.isArray(o.acceptance) ? o.acceptance.map(str) : []).forEach((a) => p.output.push(`  - ${a}`));
+        if (o.remaining) p.output.push(`Kept for later as milestone ${str(o.remainingSeq)}: ${str(o.remaining)}`);
+        break;
+      }
+      case "CORRECTION": {
+        p = cur ?? open("start", "Start", "orchestrator", t.at);
+        if (o.rootCause && !p.key.startsWith("recovery")) p.output.push(`Root cause: ${str(o.rootCause)}`);
+        const strategy = str(o.strategy);
+        const diag = /Recovery diagnosis: ([\s\S]*?)\nRequired approach: ([\s\S]*?)(?:\n|$)/.exec(strategy);
+        if (diag && p.key.startsWith("recovery")) {
+          p.summary = p.summary.startsWith("Reduced") ? p.summary : `Diagnosis: ${diag[1].slice(0, 160)}`;
+          p.output.push(`Diagnosis: ${diag[1]}`, `New approach: ${diag[2]}`);
+        } else if (strategy) p.output.push(`Next attempt will: ${strategy}`);
+        break;
+      }
       case "CODE_REVIEW":
         if (cur?.key === `test-${attempt}`) { cur.summary = "All checks passed"; cur.output.push(...checkLines(d)); }
         p = ensure("review", "Review & acceptance", "reviewer", t.at);
@@ -187,6 +206,7 @@ export function buildPhases(input: {
           }
           p = open("result", RESULT_NAMES[s] ?? human(s), "orchestrator", t.at, typeof d === "string" ? d : str(input.error ?? "").slice(0, 300));
           p.status = ok ? "done" : s === "RETRY_SCHEDULED" ? "pending" : "failed";
+          if (s === "ITERATION_BLOCKED" && typeof d === "string") { p.summary = d.split("\n")[0]; p.output.push(...d.split("\n").slice(1)); }
           p.finishedAt = t.at;
           if (o.featureCompleted) p.output.push("The whole feature is now complete");
           if (input.error && !ok) p.output.push(input.error);
@@ -217,4 +237,41 @@ export function buildPhases(input: {
     p.output = p.output.map((l) => l.slice(0, 4000));
   });
   return phases;
+}
+
+export interface RecoverySummary {
+  implementAttempts: number;
+  testFailures: number;
+  recoveries: number;
+  scopeReduced: boolean;
+  latestFailure: string | null;
+  latestDiagnosis: string | null;
+  latestAction: string | null;
+  llmCalls: number;
+  tokens: number;
+  durationMs: number | null;
+}
+
+/** Totals for the iteration card: how hard the team worked and where it stands. */
+export function summarizeRecovery(phases: Phase[], llm: LlmRow[]): RecoverySummary {
+  const tests = phases.filter((p) => p.key.startsWith("test-"));
+  const last = <T>(xs: T[]) => (xs.length ? xs[xs.length - 1] : null);
+  const failedTest = last(phases.filter((p) => p.status === "failed" && p.summary.startsWith("Failed") && (p.key.startsWith("test-") || p.key.startsWith("implement-"))));
+  const recov = phases.filter((p) => p.key.startsWith("recovery"));
+  const diag = last(recov.flatMap((p) => p.output.filter((o) => o.startsWith("Diagnosis: ")).map((o) => o.slice(11))));
+  const action = last(phases.flatMap((p) => p.output.filter((o) => o.startsWith("Next attempt will: ") || o.startsWith("New approach: ")).map((o) => o.replace(/^(Next attempt will|New approach): /, ""))));
+  const first = phases[0]?.startedAt;
+  const end = last(phases)?.finishedAt ?? null;
+  return {
+    implementAttempts: phases.filter((p) => p.key.startsWith("implement-")).length,
+    testFailures: tests.filter((p) => p.status === "failed").length,
+    recoveries: recov.length,
+    scopeReduced: recov.some((p) => p.summary.startsWith("Reduced")),
+    latestFailure: failedTest ? failedTest.summary : null,
+    latestDiagnosis: diag,
+    latestAction: action ? action.split("\n")[0].slice(0, 300) : null,
+    llmCalls: llm.filter((c) => c.status === "ok" || c.status === "error").length,
+    tokens: llm.reduce((n, c) => n + (c.input_tokens ?? 0) + (c.output_tokens ?? 0), 0),
+    durationMs: first ? Math.max(0, Date.parse(end ?? new Date().toISOString()) - Date.parse(first)) : null,
+  };
 }

@@ -28,6 +28,7 @@ export interface MilestoneRow {
   layers: string | null; subtasks: string | null; acceptance: string | null; test_plan: string | null; files: string | null;
   status: MilestoneStatus; attempts: number; partial_patch: string | null; progress_notes: string | null; last_error: string | null;
   delivered_iteration_id: string | null; commit_sha: string | null; created_at: string; updated_at: string | null; completed_at: string | null;
+  scope_reduced?: number | null;
 }
 
 export interface MilestoneSpec {
@@ -228,6 +229,40 @@ export function completeMilestone(id: string, iterationId: string, sha: string):
   const left = (sqlite.prepare("SELECT count(*) AS n FROM milestones WHERE feature_id = ? AND status != 'done'").get(m.feature_id) as { n: number }).n;
   if (left === 0) { setFeatureStatus(m.feature_id, "completed"); return { featureCompleted: true }; }
   return { featureCompleted: false };
+}
+
+/**
+ * Adaptive scope reduction: the milestone becomes its smallest useful part and
+ * the rest is inserted right after it as a new milestone (nothing is lost).
+ * Allowed once per milestone, so scope can't keep shrinking to nothing.
+ */
+export function reduceMilestone(id: string, smaller: {
+  title: string; description: string; acceptance: string[]; files: { create: string[]; modify: string[] };
+  remaining: { title: string; description: string; acceptance: string[] };
+}): { reduced: MilestoneRow; remaining: MilestoneRow } | null {
+  const m = getMilestone(id);
+  if (!m || m.scope_reduced) return null;
+  const original = { create: [] as string[], modify: [] as string[], ...(JSON.parse(m.files || "{}") as object) };
+  const files = smaller.files.create.length + smaller.files.modify.length ? smaller.files : original;
+  const remainingAcceptance = smaller.remaining.acceptance.length ? smaller.remaining.acceptance
+    : (JSON.parse(m.acceptance || "[]") as string[]).filter((a) => !smaller.acceptance.includes(a));
+  const remainingId = nanoid();
+  sqlite.transaction(() => {
+    // Make room after this milestone (two steps: seq is unique per feature).
+    sqlite.prepare("UPDATE milestones SET seq = -seq - 1 WHERE feature_id = ? AND seq > ?").run(m.feature_id, m.seq);
+    sqlite.prepare("UPDATE milestones SET seq = -seq WHERE feature_id = ? AND seq < 0").run(m.feature_id);
+    sqlite.prepare(
+      `UPDATE milestones SET title = ?, description = ?, acceptance = ?, files = ?, test_plan = ?, scope_reduced = 1,
+         progress_notes = ?, updated_at = ? WHERE id = ?`,
+    ).run(smaller.title, smaller.description, JSON.stringify(smaller.acceptance), JSON.stringify(files), JSON.stringify(smaller.acceptance.map((a) => `Test: ${a}`)),
+      `Scope reduced from "${m.title}"; the rest is milestone ${m.seq + 1}.`, now(), id);
+    sqlite.prepare(
+      `INSERT INTO milestones (id, feature_id, seq, title, description, layers, subtasks, acceptance, test_plan, files, status, attempts, scope_reduced, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 1, ?, ?)`,
+    ).run(remainingId, m.feature_id, m.seq + 1, smaller.remaining.title, smaller.remaining.description || `Rest of "${m.title}"`, m.layers, "[]",
+      JSON.stringify(remainingAcceptance), JSON.stringify(remainingAcceptance.map((a) => `Test: ${a}`)), m.files, now(), now());
+  })();
+  return { reduced: getMilestone(id)!, remaining: getMilestone(remainingId)! };
 }
 
 /** A milestone that cannot be delivered blocks its feature, so selection moves on. */
