@@ -110,6 +110,8 @@ never reported as success.
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
 | `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
 | `EVOLVE_ITERATION_MINUTES` | 45 | Wall-clock limit per iteration |
+| `EVOLVE_AGENT_TIMEOUT_SECONDS` | 300 | Timeout for plan and review calls |
+| `EVOLVE_BUILD_TIMEOUT_SECONDS` | 600 | Timeout for each implement call |
 
 The Render service uses 10 requests and 150k tokens per iteration (`render.yaml`, and the saved
 budget policy, which overrides env values). Daily caps stay at 60 requests and 400k tokens.

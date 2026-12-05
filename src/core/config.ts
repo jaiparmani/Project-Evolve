@@ -59,7 +59,9 @@ export const config = {
     cycleTimeoutMinutes: envInt("EVOLVE_CYCLE_TIMEOUT_MINUTES", 20),
     /** "delivery" = feature-level delivery engine (src/delivery); "legacy" = the old one-idea cycle. */
     engine: env("EVOLVE_ENGINE", "delivery") as "delivery" | "legacy",
-    buildTimeoutSeconds: envInt("EVOLVE_BUILD_TIMEOUT_SECONDS", 240),
+    buildTimeoutSeconds: envInt("EVOLVE_BUILD_TIMEOUT_SECONDS", 600),
+    /** Timeout for feature planning and review calls. Slow gateway models need ~2 minutes to plan. */
+    agentTimeoutSeconds: envInt("EVOLVE_AGENT_TIMEOUT_SECONDS", 300),
     maxBuildRetries: envInt("EVOLVE_MAX_BUILD_RETRIES", 2),
   },
 

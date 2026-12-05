@@ -1,4 +1,5 @@
 import { chatForTask } from "../llm/router.js";
+import { config } from "../core/config.js";
 import { rethrowIfLLMStop } from "../llm/budget.js";
 import { childLogger } from "../core/logger.js";
 import { childEnv } from "../core/child-env.js";
@@ -235,7 +236,7 @@ Set goalMet to false whenever any acceptance criterion is not met; list each one
     const result = await chatForTask("review", [
       { role: "system", content: "You are a strict but fair code reviewer. Every claim must cite specific code. Reply with ONLY valid JSON." },
       { role: "user", content: prompt },
-    ], { jsonMode: true });
+    ], { jsonMode: true, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
 
     const reviewData = (result as { data: Record<string, unknown> }).data;
     codeReview = {
@@ -348,7 +349,7 @@ Rules:
     const r = await chatForTask("review", [
       { role: "system", content: "You are a strict, evidence-based code reviewer. Reply with ONLY valid JSON." },
       { role: "user", content: prompt },
-    ], { jsonMode: true });
+    ], { jsonMode: true, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
     const d = (r as { data: Record<string, unknown> }).data;
     const criteria = Array.isArray(d.criteria) ? (d.criteria as Array<Record<string, unknown>>).map((c) => ({
       criterion: String(c.criterion ?? ""), passed: c.passed === true, evidence: String(c.evidence ?? "").slice(0, 400),
