@@ -41,7 +41,9 @@ const envNum = (k: string, d: number) => {
 export function retryPolicy(cls: FailureClass): RetryPolicy {
   if (cls === "non_retryable") return { initialDelayMs: 0, multiplier: 1, maxDelayMs: 0, maxAttempts: 0 };
   const maxAttempts = envNum("EVOLVE_RETRY_MAX_ATTEMPTS", 4);
-  if (cls === "correctable") return { initialDelayMs: 0, multiplier: 1, maxDelayMs: 0, maxAttempts };
+  // Corrections are cheap relative to the run's budget (one implement call each, with the
+  // exact error), so a milestone gets more of them than transient network retries.
+  if (cls === "correctable") return { initialDelayMs: 0, multiplier: 1, maxDelayMs: 0, maxAttempts: envNum("EVOLVE_MAX_CORRECTIONS", 8) };
   return {
     initialDelayMs: envNum("EVOLVE_RETRY_INITIAL_SECONDS", 30) * 1000,
     multiplier: envNum("EVOLVE_RETRY_MULTIPLIER", 2),

@@ -149,7 +149,7 @@ after(() => gw.stop());
 beforeEach(() => {
   gw.reset();
   sleeps = [];
-  delete process.env.EVOLVE_RETRY_MAX_ATTEMPTS;
+  delete process.env.EVOLVE_RETRY_MAX_ATTEMPTS; delete process.env.EVOLVE_MAX_CORRECTIONS;
   Budget.closeBreaker("test");
   sqlite.exec("DELETE FROM features; DELETE FROM milestones; DELETE FROM delivery_iterations; DELETE FROM delivery_transitions; DELETE FROM delivery_attempts; DELETE FROM retry_schedule; DELETE FROM llm_calls; DELETE FROM system_config WHERE key IN ('budget_policy', 'operating_mode');");
   repo = makeRepo();
@@ -320,7 +320,7 @@ test("10. a failed commit fails the iteration, keeps the branch and the patch, a
 // ---------- 11. Failed acceptance validation ----------
 
 test("11. unmet acceptance criteria are never reported as success: partial progress is recorded", async () => {
-  process.env.EVOLVE_RETRY_MAX_ATTEMPTS = "2";
+  process.env.EVOLVE_MAX_CORRECTIONS = "2";
   const f = newFeature();
   gw.reply(planReply(), goodImpl(), reviewReply([true, false]), goodImpl(), reviewReply([true, false]));
   const r = await E.runDelivery("test", deps());

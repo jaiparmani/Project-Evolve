@@ -107,6 +107,7 @@ never reported as success.
 | `EVOLVE_RETRY_MULTIPLIER` | 2 | Backoff growth |
 | `EVOLVE_RETRY_MAX_SECONDS` | 900 | Backoff cap |
 | `EVOLVE_RETRY_MAX_ATTEMPTS` | 4 | Transient retries |
+| `EVOLVE_MAX_CORRECTIONS` | 8 | Correction attempts per milestone per run (compile, test, review failures) |
 | `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
 | `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
