@@ -1202,7 +1202,7 @@
         state.loop = loop;
         renderChrome();
         renderView();
-        get('/delivery/current').then((d) => { if (d) { state.delivery = Object.assign(state.delivery || {}, { current: d }); renderDeliveryCard(); if (view === 'delivery') renderDelivery(); } });
+        get('/delivery/current').then((d) => { if (d) { state.delivery = Object.assign(state.delivery || {}, { current: d }); renderDeliveryCard(); if (view === 'overview') renderLive(); if (view === 'delivery') renderDelivery(); } });
         const [roadmap, snapshots, ideaBank, board] = await Promise.all([get('/roadmap'), get('/snapshots', []), get('/idea-bank', []), get('/ideas/board')]);
         if (board) state.board = board;
         state.roadmap = roadmap;
@@ -1576,7 +1576,8 @@
     function renderLive() {
       const c = state.cycles.find((x) => x.status === 'running');
       const el = $('#ovLive');
-      if (!c) { el.hidden = true; el.innerHTML = ''; return; }
+      // A delivery iteration's history row shares its id; its phases are shown in the delivery card.
+      if (!c || c.id === state.delivery?.current?.iteration?.id) { el.hidden = true; el.innerHTML = ''; return; }
       el.hidden = false;
       const idx = PHASES.indexOf(c.phase);
       el.innerHTML = `<div class="card live">
