@@ -135,6 +135,7 @@ export function correctiveStrategy(f: ClassifiedFailure): string {
   switch (f.code) {
     case "compile": return "Fix the type and syntax errors listed. Change only what the errors point at; do not rewrite unrelated code.";
     case "build": return "Make the build pass: fix the failing build step shown in the output.";
+    case "runtime": return "The built app does not work when it runs: a page errors or is missing. Read the server output shown with the failure (it has the real error, e.g. a file read relative to dist/ that tsc never copied), fix that cause, and make every listed path answer.";
     case "tests": return "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests.";
     case "regression": return "An existing check that passed before now fails. Restore the broken behaviour while keeping the new feature.";
     case "no_changes": return "The previous attempt produced no usable file changes. Produce concrete file changes for every planned file.";

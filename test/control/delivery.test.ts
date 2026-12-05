@@ -703,3 +703,130 @@ test("evidence: retry scenarios A-D record their real sequences and delays", asy
 
   if (process.env.EVOLVE_EVIDENCE_FILE) writeFileSync(process.env.EVOLVE_EVIDENCE_FILE, JSON.stringify(evidence, null, 2));
 });
+
+// ---------- Recovery loop (delivery-first) ----------
+
+const BROKEN_SRC = TAGS_SRC.replace("return [...set];\n  }\n  untag", "return [...set;\n  }\n  untag");
+const compileFail = () => implReply({ "src/tags.mjs": BROKEN_SRC, "test/tags.test.mjs": TAGS_TEST() });
+const testFail = () => implReply({ "src/tags.mjs": TAGS_SRC, "test/tags.test.mjs": TAGS_TEST("[2]") });
+const recoveryReply = (extra: Record<string, unknown> = {}) => okReply(JSON.stringify({
+  diagnosis: "src/tags.mjs line 13: the array literal in tag() is never closed, so the module does not parse.",
+  approach: "Rewrite tag() to build the set, then return [...set]; keep untag and search unchanged.",
+  files: { create: [], modify: ["src/tags.mjs"] }, ...extra,
+}));
+const withEnv = async (env: Record<string, string>, fn: () => Promise<void>) => {
+  Object.assign(process.env, env);
+  try { await fn(); } finally { for (const k of Object.keys(env)) delete process.env[k]; }
+};
+
+test("R1. the reviewer rejects a change; the engineer fixes it from the findings and the reviewer approves", async () => {
+  newFeature();
+  gw.reply(planReply(), goodImpl(), reviewReply([true, false], false), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  const failed = sqlite.prepare("SELECT error FROM delivery_attempts WHERE iteration_id = ? AND status = 'failed'").get(r.iterationId) as any;
+  assert.match(failed.error, /^(review_rejected|acceptance):/);
+  assert.match(gw.bodies[3], /Bug in search/, "the engineer gets the reviewer's findings");
+  assert.equal(states(r.iterationId).filter((s) => s === "CODE_REVIEW").length, 2, "the corrected diff is re-reviewed");
+});
+
+test("R2. the same failure twice brings in the recovery agent; its diagnosis drives the next attempt", async () => {
+  newFeature();
+  gw.reply(planReply(), compileFail(), compileFail(), recoveryReply(), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps());
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  const s = states(r.iterationId);
+  assert.equal(s.filter((x) => x === "RECOVERY").length, 1, "one recovery round for one repeated failure");
+  assert.ok(s.indexOf("RECOVERY") < s.lastIndexOf("IMPLEMENTATION_STARTED"));
+  assert.match(gw.bodies[3], /CURRENT CODE:[\s\S]*--- src\/tags\.mjs/, "the recovery agent reads the actual source");
+  assert.match(gw.bodies[3], /Attempt 1: compile[\s\S]*Attempt 2: compile/, "and the attempt history");
+  assert.match(gw.bodies[4], /Recovery diagnosis: src\/tags\.mjs line 13[\s\S]*Required approach: Rewrite tag\(\)/, "the engineer is given the diagnosis and the new approach");
+  assert.equal((sqlite.prepare("SELECT count(*) AS n FROM llm_calls WHERE iteration_id = ? AND agent = 'analyse'").get(r.iterationId) as any).n, 1, "the recovery request is budgeted like any other");
+});
+
+test("R3. a milestone too big to land is reduced to its smallest useful part, delivered, and the rest stays in the backlog", async () => {
+  await withEnv({ EVOLVE_SCOPE_REDUCE_AFTER: "2" }, async () => {
+    const f = newFeature();
+    gw.reply(planReply(), compileFail(), testFail(), recoveryReply({
+      reduce: {
+        title: "Tag and untag notes", description: "Store tags per note (tag/untag) with tests; search comes next.",
+        acceptance: ["Notes can be tagged and untagged"], files: { create: ["src/tags.mjs", "test/tags.test.mjs"], modify: [] },
+        remaining: { title: "Search notes by tag", description: "Search over stored tags", acceptance: ["Notes can be searched by tag"] },
+      },
+    }), goodImpl(), reviewReply());
+    const r = await E.runDelivery("test", deps());
+    assert.equal(r.status, "SUCCEEDED", r.error);
+    assert.ok(states(r.iterationId).includes("SCOPE_REDUCED"));
+    const ms = B.getMilestones(f.id);
+    assert.deepEqual(ms.map((m) => [m.seq, m.title, m.status]), [[1, "Tag and untag notes", "done"], [2, "Search notes by tag", "pending"]]);
+    assert.deepEqual(JSON.parse(ms[1].acceptance!), ["Notes can be searched by tag"], "the remaining work keeps its criteria");
+    assert.notEqual(B.getFeature(f.id)!.status, "completed", "the feature is not complete until the rest is delivered");
+    assert.match(gw.bodies[3], /SMALLEST part of it that is still genuinely useful/);
+    assert.match(gw.bodies[4], /Tag and untag notes/, "the engineer works on the reduced milestone");
+  });
+});
+
+test("R4. when every recovery path fails the iteration is BLOCKED with the evidence, and nothing is merged", async () => {
+  await withEnv({ EVOLVE_SCOPE_REDUCE_AFTER: "2", EVOLVE_MAX_CORRECTIONS: "3", EVOLVE_ATTEMPTS_AFTER_REDUCE: "1" }, async () => {
+    const f = newFeature();
+    gw.reply(planReply(), compileFail(), testFail(), recoveryReply({
+      reduce: { title: "Tag notes", description: "tag/untag only", acceptance: ["Notes can be tagged and untagged"], files: { create: [], modify: [] }, remaining: { title: "Search", description: "", acceptance: [] } },
+    }), compileFail());
+    const r = await E.runDelivery("test", deps());
+    assert.equal(r.status, "BLOCKED", r.error);
+    assert.match(r.error!, /Blocked after 3 correction\(s\) and 1 recovery round/);
+    assert.match(r.error!, /Recovery diagnosis: src\/tags\.mjs line 13/);
+    assert.match(r.error!, /To continue: .*unblock/);
+    const it = sqlite.prepare("SELECT status, state FROM delivery_iterations WHERE id = ?").get(r.iterationId) as any;
+    assert.deepEqual([it.status, it.state], ["BLOCKED", "ITERATION_BLOCKED"]);
+    assert.equal(B.getMilestones(f.id)[0].status, "blocked");
+    assert.equal(B.getFeature(f.id)!.status, "blocked");
+    assert.ok(!mainHas("src/tags.mjs"), "nothing merged");
+  });
+});
+
+test("R5. a page that answers 500 in the running app fails the runtime gate; the server's own error reaches the engineer", async () => {
+  newFeature();
+  let n = 0;
+  const probeRuntime = async (_dir: string, paths: string[]) => {
+    n++;
+    assert.ok(paths.includes("/"));
+    if (n === 2) return { ran: true, started: true, results: [{ path: "/", status: 500 }], log: "Error: ENOENT: no such file or directory, open '/app/dist/views/layout.html'\n    at file:///app/dist/server.js:21:14" };
+    return { ran: true, started: true, results: [{ path: "/", status: 200 }], log: "" };
+  };
+  gw.reply(planReply(), goodImpl(), goodImpl(), reviewReply());
+  const r = await E.runDelivery("test", deps({ probeRuntime }));
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.equal(n, 3, "baseline, the failing attempt, the fixed attempt");
+  const failed = sqlite.prepare("SELECT error FROM delivery_attempts WHERE iteration_id = ? AND status = 'failed'").get(r.iterationId) as any;
+  assert.match(failed.error, /^runtime: Requests to the running app failed:\nGET \/ → 500/);
+  assert.match(gw.bodies[2], /ENOENT[^\n]*dist\/views\/layout\.html/, "the engineer sees the server error, not just 500");
+  assert.equal(r.report!.checks.find((c) => c.id === "runtime")!.passed, true, "the delivered change has runtime evidence");
+});
+
+test("runtime probe: really starts the app under /app/ and requests its pages", async () => {
+  const { probeRuntime, pathsToProbe, brokenPaths } = await import("../../src/delivery/runtime.ts");
+  assert.deepEqual(pathsToProbe(["Pages at /tools/overview/ and /tools/calculator/ load", "see src/server.ts and /api/kanban", "route /notes/:id and /x:y"]), ["/", "/tools/overview/", "/tools/calculator/", "/api/kanban"], "route patterns (/notes/:id) are not requested");
+  const dir = mkdtempSync(join(tmpdir(), "probe-"));
+  writeFileSync(join(dir, "server.js"), `const http = require("http");
+http.createServer((req, res) => {
+  if (req.url === "/health") return res.end("ok");
+  if (req.url === "/broken") { console.error("Error: ENOENT: no such file, open 'views/broken.html' base=" + process.env.BASE_PATH); res.statusCode = 500; return res.end(); }
+  res.statusCode = req.url === "/" ? 200 : 404; res.end();
+}).listen(Number(process.env.PORT));`);
+  const p = await probeRuntime(dir, ["/", "/broken", "/missing"]);
+  assert.equal(p.started, true, p.log);
+  assert.deepEqual(p.results.map((r) => [r.path, r.status]), [["/", 200], ["/broken", 500], ["/missing", 404]]);
+  assert.deepEqual(brokenPaths(p).map((r) => r.path), ["/broken", "/missing"]);
+  assert.match(p.log, /ENOENT.*broken\.html' base=\/app\//, "server stderr is captured, and it ran under /app/");
+  const none = await probeRuntime(mkdtempSync(join(tmpdir(), "probe-")), ["/"]);
+  assert.equal(none.ran, false);
+});
+
+test("failure signatures ignore line numbers and worktree paths", () => {
+  const a = E.failureSignature("compile", "src/server.ts(71,25): error TS2345: Argument of type 'string | string[]'");
+  const b = E.failureSignature("compile", "src/server.ts(64,25): error TS2345: Argument of type 'string | string[]'");
+  assert.equal(a, b);
+  assert.notEqual(a, E.failureSignature("tests", "src/server.ts(64,25): error TS2345: Argument of type 'string | string[]'"));
+  assert.equal(E.failureSignature("tests", "location: '/opt/x/worktrees/it-abc/evolving-app/test/a.mjs:5:1'"), E.failureSignature("tests", "location: '/opt/x/worktrees/it-zzz/evolving-app/test/a.mjs:5:1'"));
+});

@@ -12,7 +12,7 @@
  */
 import { execFileSync } from "child_process";
 import { createHash } from "crypto";
-import { existsSync, mkdirSync, rmSync, realpathSync } from "fs";
+import { existsSync, mkdirSync, rmSync, realpathSync, readFileSync } from "fs";
 import { relative, resolve } from "path";
 import { nanoid } from "nanoid";
 import { sqlite } from "../db/index.js";
@@ -25,10 +25,12 @@ import { build } from "../agents/builder.js";
 import { runChecks, reviewDelivery, type Checks } from "../agents/critic.js";
 import {
   selectFeature, restructureBacklog, getFeature, getMilestones, saveMilestones, nextMilestone, nextAttempt, updateMilestone,
-  completeMilestone, blockMilestone, updateFeatureScores, setFeatureStatus, parseJson, MAX_MILESTONE_ATTEMPTS,
+  completeMilestone, blockMilestone, updateFeatureScores, setFeatureStatus, parseJson, MAX_MILESTONE_ATTEMPTS, reduceMilestone, getMilestone,
   type FeatureRow, type MilestoneRow,
 } from "./backlog.js";
-import { createIteration, transition, currentState, unfinishedIterations, type DeliveryState } from "./state.js";
+import { createIteration, transition, currentState, unfinishedIterations, TERMINAL, type DeliveryState } from "./state.js";
+import { recoverMilestone, type RecoveryInput, type RecoveryDecision } from "../agents/recovery.js";
+import { probeRuntime, pathsToProbe, type RuntimeProbe } from "./runtime.js";
 import { analyseDiff, verifyChange, addReview, gatesPassed, type VerificationReport } from "./verify.js";
 import {
   classifyFailure, correctiveStrategy, rootCause, retryPolicy, backoffDelay, scheduleRetry, dueRetry, consumeRetry, cancelRetries,
@@ -89,6 +91,10 @@ export interface DeliveryDeps {
   implement: typeof build;
   runChecks: (dir: string) => Promise<Checks>;
   review: typeof reviewDelivery;
+  /** Recovery agent: diagnoses repeated failures and reduces scope. */
+  recover: (input: RecoveryInput) => Promise<RecoveryDecision>;
+  /** Start the built app and request its pages (runtime evidence); null = skip. */
+  probeRuntime: ((dir: string, paths: string[]) => Promise<RuntimeProbe>) | null;
   pushFiles: (appDir: string, files: string[]) => Promise<{ success: boolean; error?: string }>;
   git: DeliveryGit;
   sleep: (ms: number) => Promise<void>;
@@ -109,6 +115,8 @@ export function defaultDeps(): DeliveryDeps {
     implement: build,
     runChecks,
     review: reviewDelivery,
+    recover: recoverMilestone,
+    probeRuntime: process.env.EVOLVE_RUNTIME_CHECK === "false" ? null : probeRuntime,
     pushFiles: async (appDir, files) => {
       if (!process.env.GITHUB_TOKEN) return { success: false, error: "GITHUB_TOKEN not set (kept locally)" };
       const { pushEvolvedFiles } = await import("../db/persist.js");
@@ -128,7 +136,7 @@ export function defaultDeps(): DeliveryDeps {
 
 export interface DeliveryResult {
   iterationId: string;
-  status: "SUCCEEDED" | "PARTIALLY_SUCCEEDED" | "FAILED" | "BUDGET_EXHAUSTED" | "CANCELLED" | "NO_WORK" | "RETRYING";
+  status: "SUCCEEDED" | "PARTIALLY_SUCCEEDED" | "FAILED" | "BLOCKED" | "BUDGET_EXHAUSTED" | "CANCELLED" | "NO_WORK" | "RETRYING";
   featureId?: string;
   milestoneId?: string;
   commitSha?: string;
@@ -187,8 +195,8 @@ function previousHashes(milestoneId: string): Set<string> {
 /** Another live iteration already working on this milestone? (duplicate scheduler triggers, two workers) */
 function milestoneBusy(iterationId: string, milestoneId: string): boolean {
   return !!sqlite.prepare(
-    `SELECT 1 FROM delivery_iterations WHERE milestone_id = ? AND id != ? AND state NOT IN ('ITERATION_SUCCEEDED','ITERATION_PARTIAL','ITERATION_FAILED','RETRY_SCHEDULED','BUDGET_EXHAUSTED','CANCELLED','NO_WORK')`,
-  ).get(milestoneId, iterationId);
+    `SELECT 1 FROM delivery_iterations WHERE milestone_id = ? AND id != ? AND state NOT IN (${TERMINAL.map(() => "?").join(",")})`,
+  ).get(milestoneId, iterationId, ...TERMINAL);
 }
 
 // ---------- Compatibility with the existing history views ----------
@@ -269,7 +277,7 @@ interface Ctx {
 }
 
 const STATUS_FOR_END: Partial<Record<DeliveryState, DeliveryResult["status"]>> = {
-  ITERATION_SUCCEEDED: "SUCCEEDED", ITERATION_PARTIAL: "PARTIALLY_SUCCEEDED", ITERATION_FAILED: "FAILED",
+  ITERATION_SUCCEEDED: "SUCCEEDED", ITERATION_PARTIAL: "PARTIALLY_SUCCEEDED", ITERATION_FAILED: "FAILED", ITERATION_BLOCKED: "BLOCKED",
   BUDGET_EXHAUSTED: "BUDGET_EXHAUSTED", CANCELLED: "CANCELLED", NO_WORK: "NO_WORK", RETRY_SCHEDULED: "RETRYING",
 };
 
@@ -418,6 +426,12 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
 
   let baseline: Checks | null = null;
   try { baseline = await deps.runChecks(ctx.worktree.buildDir); } catch (e) { log.warn({ error: (e as Error).message }, "Baseline checks could not run"); }
+  const probe = async (paths: string[]): Promise<RuntimeProbe | null> => {
+    if (!deps.probeRuntime) return null;
+    try { return await deps.probeRuntime(ctx.worktree!.buildDir, paths); }
+    catch (e) { log.warn({ error: (e as Error).message }, "Runtime probe could not run"); return null; }
+  };
+  const baselineRuntime = baseline && baseline.buildCheck.passed ? await probe(pathsToProbe([m.title, m.description ?? "", ...parseJson<string[]>(m.acceptance, [])])) : null;
   if (m.partial_patch) {
     const ok = deps.git.applyPatch(wtPath, appRel, m.partial_patch);
     log.info({ milestone: m.title, applied: ok }, "Continuing from the milestone's saved partial work");
@@ -425,20 +439,27 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
   check();
 
   // ---- 5. Implement → test → verify, with corrections.
-  const acceptance = parseJson<string[]>(m.acceptance, []);
+  let acceptance = parseJson<string[]>(m.acceptance, []);
   const testPlan = parseJson<string[]>(m.test_plan, []);
-  const files = parseJson<{ create: string[]; modify: string[] }>(m.files, { create: [], modify: [] });
+  let files = parseJson<{ create: string[]; modify: string[] }>(m.files, { create: [], modify: [] });
   const subtasks = parseJson<string[]>(m.subtasks, []);
-  const plan = {
+  let plan = {
     title: `${ctx.feature.title}: ${m.title}`,
     approach: m.description ?? "",
     steps: (subtasks.length ? subtasks : [m.description ?? m.title]).map((d, i) => ({ step: i + 1, description: d, files: [...files.create, ...files.modify] })),
     filesToCreate: files.create, filesToModify: files.modify, filesToDelete: [],
     acceptanceCriteria: acceptance, testPlan, testConvention: TEST_CONVENTION, requireTests: true,
   };
-  const goalTexts = [ctx.feature.title, m.title, m.description ?? "", ...acceptance];
-  const maxCorrections = retryPolicy("correctable").maxAttempts;
+  let goalTexts = [ctx.feature.title, m.title, m.description ?? "", ...acceptance];
+  let maxCorrections = retryPolicy("correctable").maxAttempts;
+  const rp = recoveryPolicy();
   let corrections = 0;
+  let engineeringAttempts = 0; // attempts in this run that produced a change or an engineering failure
+  let reviewRounds = 0;
+  let recoveries = 0;
+  let lastSignature = "";
+  const diagnosed = new Set<string>();
+  let lastRecovery: RecoveryDecision | null = null;
   let transient = 0;
   const touched = new Set<string>(); // files earlier attempts in this run changed
   let feedback: Parameters<typeof build>[2] = m.last_error
@@ -448,8 +469,9 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
   for (;;) {
     check();
     if (correctableFailures(m.id) >= MAX_MILESTONE_ATTEMPTS) {
-      blockMilestone(m.id, `Failed ${MAX_MILESTONE_ATTEMPTS} attempts: ${m.last_error ?? ""}`);
-      stop(ctx, "ITERATION_FAILED", `Milestone blocked after ${MAX_MILESTONE_ATTEMPTS} failed attempts`);
+      const why = `Milestone blocked after ${MAX_MILESTONE_ATTEMPTS} failed attempts across runs. Last error: ${(getMilestone(m.id)?.last_error ?? "").slice(0, 600)}\nTo continue: address it (or edit the milestone), then unblock the feature from the dashboard.`;
+      blockMilestone(m.id, why);
+      stop(ctx, "ITERATION_BLOCKED", why);
     }
     if (remainingCalls(ctx.id).available < 1) {
       savePartial(ctx);
@@ -484,7 +506,9 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
       const diff = analyseDiff(ctx.worktree.buildDir, base);
       patch = diff.patch;
       ctx.files = diff.files.map((f) => f.path);
-      report = verifyChange({ diff, checks, baseline, plannedFiles: [...files.create, ...files.modify], goalTexts });
+      // Runtime evidence only once it builds (a compile error explains itself).
+      const runtime = checks.buildCheck.passed && checks.typescriptCheck.passed ? await probe(pathsToProbe(goalTexts)) : null;
+      report = verifyChange({ diff, checks, baseline, plannedFiles: [...files.create, ...files.modify], goalTexts, runtime, baselineRuntime });
       failure = report.failure;
       if (!failure) {
         transition(ctx.id, "CODE_REVIEW", { results: checkResults(report.checks) });
@@ -523,6 +547,54 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
     finishAttempt(attemptId, "failed", f, { rootCause: cause, strategy, changeHash });
     updateMilestone(m.id, { last_error: `${f.code}: ${cause}`.slice(0, 2000) });
     corrections++;
+    if (f.code !== "no_changes") engineeringAttempts++;
+    if (f.code === "review_rejected" || f.code === "acceptance") reviewRounds++;
+
+    // ---- Recovery: escalate instead of repeating what keeps failing.
+    const sig = failureSignature(f.code, cause);
+    const repeatedFailure = sig === lastSignature && f.code !== "no_changes";
+    lastSignature = sig;
+    let recoveryNote = "";
+    const canRecover = recoveries < rp.maxRecoveries && remainingCalls(ctx.id).available >= 3;
+    const reduceNow = canRecover && engineeringAttempts >= rp.reduceAfter && !getMilestone(m.id)?.scope_reduced;
+    const diagnoseNow = canRecover && !reduceNow && ((repeatedFailure && !diagnosed.has(sig)) || reviewRounds === rp.maxReviewRounds);
+    if (reduceNow || diagnoseNow) {
+      recoveries++;
+      diagnosed.add(sig);
+      const mode = reduceNow ? "reduce" as const : "diagnose" as const;
+      transition(ctx.id, "RECOVERY", { mode, reason: reduceNow ? `${engineeringAttempts} engineering attempts without a passing change` : repeatedFailure ? `the same failure twice: ${f.code}` : `${reviewRounds} review rounds rejected` });
+      try {
+        const decision = await deps.recover({
+          mode, feature: { title: ctx.feature.title, description: ctx.feature.description ?? "" },
+          milestone: { title: getMilestone(m.id)?.title ?? m.title, description: getMilestone(m.id)?.description ?? "", acceptance, files },
+          attempts: attemptEvidence(m.id), sources: recoverySources(ctx.worktree.buildDir, files, touched, cause), testScript: testScriptOf(ctx.worktree.buildDir),
+        });
+        lastRecovery = decision;
+        recoveryNote = `Recovery diagnosis: ${decision.diagnosis}\nRequired approach: ${decision.approach}`;
+        if (decision.files) {
+          files = { create: [...new Set([...files.create, ...decision.files.create])], modify: [...new Set([...files.modify, ...decision.files.modify])] };
+          plan = { ...plan, filesToCreate: files.create, filesToModify: files.modify };
+        }
+        if (mode === "reduce" && decision.reduce) {
+          const r = reduceMilestone(m.id, decision.reduce);
+          if (r) {
+            acceptance = decision.reduce.acceptance;
+            files = parseJson(r.reduced.files, files);
+            plan = { ...plan, title: `${ctx.feature.title}: ${r.reduced.title}`, approach: r.reduced.description ?? "", acceptanceCriteria: acceptance, testPlan: acceptance.map((a) => `Test: ${a}`), filesToCreate: files.create, filesToModify: files.modify };
+            goalTexts = [ctx.feature.title, r.reduced.title, r.reduced.description ?? "", ...acceptance];
+            // The smaller milestone gets a fair number of fresh attempts.
+            maxCorrections = corrections + rp.attemptsAfterReduce;
+            transition(ctx.id, "SCOPE_REDUCED", { milestone: r.reduced.title, acceptance, remaining: r.remaining.title, remainingSeq: r.remaining.seq });
+          }
+        }
+      } catch (e) {
+        if (isStop(e)) throw e;
+        const rf = classifyFailure(e);
+        if (rf.failureClass === "non_retryable" && rf.code !== "implementation") handleStop(ctx, rf);
+        log.warn({ error: (e as Error).message }, "Recovery agent gave nothing usable; continuing with the deterministic correction");
+        recoveryNote = "";
+      }
+    }
 
     const enoughBudget = remainingCalls(ctx.id).available >= 2;
     if (corrections >= maxCorrections || !enoughBudget) {
@@ -535,16 +607,76 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
         stop(ctx, "ITERATION_PARTIAL", `Milestone not complete: ${f.code}. Progress kept for the next iteration.`, f);
       }
       if (report) persistReport(ctx, report, patch);
-      stop(ctx, enoughBudget ? "ITERATION_FAILED" : "BUDGET_EXHAUSTED",
-        enoughBudget ? `No passing implementation after ${corrections} correction(s): ${f.code}: ${cause.split("\n")[0]}` : "LLM budget exhausted before the milestone could be validated; partial work saved", f);
+      if (!enoughBudget) stop(ctx, "BUDGET_EXHAUSTED", "LLM budget exhausted before the milestone could be validated; partial work saved and resumed on the next eligible run", f);
+      // A genuine blocker: the engineer, the recovery agent and (where possible) a smaller scope all failed.
+      const evidence = blockerEvidence(m.id, corrections, recoveries, lastRecovery, f, cause);
+      blockMilestone(m.id, evidence);
+      stop(ctx, "ITERATION_BLOCKED", evidence, f);
     }
-    transition(ctx.id, "CORRECTION", { strategy, rootCause: cause });
-    feedback = { rejectionReason: `${f.code}: ${cause.split("\n")[0]}`.slice(0, 300), feedback: cause, attempt, strategy, history: attemptHistory(m.id) };
+    const fullStrategy = recoveryNote ? `${recoveryNote}\n${strategy}` : strategy;
+    transition(ctx.id, "CORRECTION", { strategy: fullStrategy, rootCause: cause, ...(recoveryNote ? { escalated: true } : {}) });
+    feedback = { rejectionReason: `${f.code}: ${cause.split("\n")[0]}`.slice(0, 300), feedback: recoveryNote ? `${recoveryNote}\n\nLatest error:\n${cause}` : cause, attempt, strategy: fullStrategy, history: attemptHistory(m.id) };
     transition(ctx.id, "RETRY", { correction: corrections });
   }
 }
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+/** Limits of the recovery loop (defaults from the brief; env overrides). */
+export function recoveryPolicy() {
+  const n = (k: string, d: number) => { const v = Number(process.env[k]); return Number.isFinite(v) && v > 0 ? Math.floor(v) : d; };
+  return {
+    /** Engineering attempts in one run before the milestone is reduced to its smallest useful part. */
+    reduceAfter: n("EVOLVE_SCOPE_REDUCE_AFTER", 5),
+    /** Review-and-correction rounds before the recovery agent is brought in. */
+    maxReviewRounds: n("EVOLVE_MAX_REVIEW_ROUNDS", 3),
+    /** Recovery-agent requests per run. */
+    maxRecoveries: n("EVOLVE_MAX_RECOVERIES", 3),
+    /** Fresh attempts a reduced milestone gets. */
+    attemptsAfterReduce: n("EVOLVE_ATTEMPTS_AFTER_REDUCE", 4),
+  };
+}
+
+/** Same failure = same code and same first line, ignoring line/column numbers and paths of worktrees. */
+export function failureSignature(code: string, cause: string): string {
+  const first = cause.split("\n").find((l) => l.trim()) ?? "";
+  return `${code}|${first.replace(/\/[^\s'"]*worktrees\/[^/\s]+\//g, "").replace(/\d+/g, "#").trim().slice(0, 200)}`;
+}
+
+function attemptEvidence(milestoneId: string) {
+  return (sqlite.prepare("SELECT attempt, error, root_cause, strategy FROM delivery_attempts WHERE milestone_id = ? AND status = 'failed' ORDER BY attempt DESC LIMIT 6").all(milestoneId) as Array<{ attempt: number; error: string | null; root_cause: string | null; strategy: string | null }>)
+    .reverse().map((a) => ({ attempt: a.attempt, code: (a.error ?? "").split(":")[0] || null, rootCause: a.root_cause ?? a.error, strategy: a.strategy }));
+}
+
+/** The source the recovery agent reads: files in the latest error, planned files, files earlier attempts touched. */
+function recoverySources(dir: string, files: { create: string[]; modify: string[] }, touched: Set<string>, cause: string): Record<string, string> {
+  const fromError = [...cause.matchAll(/((?:src|test|tests|public|lib|views)\/[\w./-]+\.(?:ts|mts|js|mjs|json|html|css))/g)].map((x) => x[1]);
+  const out: Record<string, string> = {};
+  for (const f of [...new Set([...fromError, ...files.modify, ...files.create, ...touched, "package.json"])].slice(0, 10)) {
+    const p = resolve(dir, f);
+    if (f.includes("..") || !existsSync(p)) continue;
+    try { out[f] = readFileSync(p, "utf-8").slice(0, 8000); } catch { /* unreadable */ }
+  }
+  return out;
+}
+
+function testScriptOf(dir: string): string {
+  try { return String((JSON.parse(readFileSync(resolve(dir, "package.json"), "utf-8")) as { scripts?: Record<string, string> }).scripts?.test ?? "none"); } catch { return "unknown"; }
+}
+
+/** What an operator needs to unblock a milestone: attempts, last error, diagnosis, next step. */
+function blockerEvidence(milestoneId: string, corrections: number, recoveries: number, rec: RecoveryDecision | null, f: ClassifiedFailure, cause: string): string {
+  const codes = attemptEvidence(milestoneId).map((a) => `#${a.attempt} ${a.code}`).join(", ");
+  return [
+    `Blocked after ${corrections} correction(s) and ${recoveries} recovery round(s) in this run.`,
+    `Last failure: ${f.code}: ${cause.split("\n").slice(0, 3).join(" ").slice(0, 400)}`,
+    `Recent attempts: ${codes}`,
+    rec ? `Recovery diagnosis: ${rec.diagnosis.slice(0, 500)}` : "No recovery diagnosis was available.",
+    `To continue: address the diagnosis (or edit the milestone), then unblock the feature from the dashboard.`,
+  ].join("\n");
+}
+
+const isStop = (e: unknown) => e instanceof Ended;
 
 function persistReport(ctx: Ctx, report: VerificationReport, patch: string) {
   sqlite.prepare(
