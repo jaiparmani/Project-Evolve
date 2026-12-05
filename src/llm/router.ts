@@ -103,7 +103,7 @@ export async function selectModel(task: TaskType): Promise<string> {
  * Override per task with PUT /api/llm/models (saved) or LLM_MODEL_<TASK> (env).
  */
 export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
-  implement: "openai/gpt-oss-120b:free",
+  implement: "nvidia/nemotron-3.5-super-vl:free",
 };
 
 /**
@@ -114,8 +114,8 @@ export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
  */
 export const GATEWAY_FALLBACK_MODELS: Partial<Record<TaskType, string[]>> = {
   implement: ["nvidia/nemotron-3-ultra-550b-a55b:free", ""],
-  plan: ["openai/gpt-oss-120b:free"],
-  review: ["openai/gpt-oss-120b:free"],
+  plan: [""],
+  review: [""],
 };
 const TASK_MODELS_KEY = "llm_task_models";
 const TASKS: TaskType[] = ["observe", "strategize", "plan", "implement", "review", "classify", "summarize", "analyse"];

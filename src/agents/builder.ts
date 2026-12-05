@@ -163,7 +163,8 @@ CRITICAL RULES:
 - Preserve existing features unless the plan says to replace them.
 - Make sure the server can still start after your changes.
 - Express 5 and @types/express 5 (TypeScript, strict): req.params.x and req.query.x are typed string | string[] (or ParsedQs), so convert before use: const name = String(req.params.name). Path patterns use Express 5 syntax ("/*splat", not "*"). Import types with "import type { Request, Response } from 'express'".
-- The server runs COMPILED from dist/ (tsc compiles src/**/*.ts only and copies no other files). Never put HTML/templates/JSON the server reads at runtime under src/: put them in public/ or a top-level views/ folder and read them with resolve(__dirname, "../views/...") (from dist/server.js, ".." is the app root). A missing file there means every such page returns 500.
+- The server runs COMPILED from dist/ (tsc compiles src/**/*.ts only and copies no other files). Never put HTML/templates/JSON the server reads at runtime under src/: put them in public/ or a top-level views/ folder and read them with resolve(__dirname, "../views/...") (from dist/server.js, ".." is the app root). If the plan puts such files under src/ anyway, read them from resolve(__dirname, "../src/...") - never from __dirname itself. A missing file there means every such page returns 500.
+- The relative-URL rule is for pages and browser code only. Tests talk to the server directly: fetch(baseUrl + "/tools/x") with a slash between the origin and the path.
 - Test files must match the app's test script pattern (e.g. test/<name>.test.mjs) and use node:test (import { test } from "node:test"; import assert from "node:assert/strict").
 ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
