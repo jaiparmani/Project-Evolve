@@ -8,6 +8,7 @@ import { promisify } from "util";
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
 import { eq } from "drizzle-orm";
+import { childAppStatus } from "./child-app.js";
 
 const execAsync = promisify(exec);
 
@@ -84,68 +85,11 @@ export async function deployApp(cycleId: string, appDir: string): Promise<Deploy
 }
 
 async function deployLocal(appDir: string): Promise<DeployResult> {
-  const packageJsonPath = resolve(appDir, "package.json");
-  if (!existsSync(packageJsonPath)) {
-    return { status: "skipped", log: "No package.json in app directory" };
-  }
-
-  if (appProcess) {
-    log.info("Stopping previous app process");
-    appProcess.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 2000));
-    appProcess = null;
-  }
-
-  try {
-    await execAsync("npm install --include=dev --ignore-scripts", { cwd: appDir, timeout: 120000, env: childEnv() });
-  } catch (e) {
-    log.warn("npm install had issues: %s", (e as Error).message?.slice(0, 200));
-  }
-
-  const port = config.deploy.port;
-
-  try {
-    const pkg = JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf-8"));
-    const startCmd = pkg.scripts?.start || pkg.scripts?.dev;
-
-    if (!startCmd) {
-      const indexPath = resolve(appDir, "index.html");
-      if (existsSync(indexPath)) {
-        appProcess = spawn("npx", ["serve", "-s", "-l", String(port)], {
-          cwd: appDir,
-          stdio: "pipe",
-          env: childEnv({ PORT: String(port) }),
-        });
-      } else {
-        return { status: "skipped", log: "No start script or index.html" };
-      }
-    } else {
-      appProcess = spawn("npm", ["start"], {
-        cwd: appDir,
-        stdio: "pipe",
-        env: childEnv({ PORT: String(port) }),
-      });
-    }
-
-    await new Promise((r) => setTimeout(r, 3000));
-
-    const healthOk = await checkHealth(config.deploy.healthUrl);
-    const url = `http://localhost:${port}`;
-
-    if (healthOk) {
-      currentVersion = new Date().toISOString();
-      return { status: "deployed", url, healthCheck: true, log: "Local deploy successful" };
-    }
-
-    return {
-      status: "deployed",
-      url,
-      healthCheck: false,
-      log: "Deployed but health check inconclusive (app may not have a /health endpoint)",
-    };
-  } catch (e) {
-    return { status: "failed", log: (e as Error).message };
-  }
+  // Rebuild and restart the child app's server behind /app (see child-app.ts).
+  const { startChildApp } = await import("./child-app.js");
+  const r = await startChildApp(appDir, "deploy");
+  if (r.ok) currentVersion = new Date().toISOString();
+  return { status: r.ok ? "deployed" : "failed", url: r.url, healthCheck: r.ok, log: r.log };
 }
 
 async function deployDocker(appDir: string): Promise<DeployResult> {
@@ -216,9 +160,17 @@ export async function rollback(previousVersion: string): Promise<void> {
     appProcess.kill("SIGTERM");
     appProcess = null;
   }
+  if (config.deploy.strategy === "local") {
+    const { stopChildApp } = await import("./child-app.js");
+    await stopChildApp();
+  }
 }
 
-export function getDeployStatus(): { running: boolean; url?: string; version?: string } {
+export function getDeployStatus(): { running: boolean; url?: string; version?: string; child?: ReturnType<typeof childAppStatus> } {
+  if (config.deploy.strategy === "local") {
+    const child = childAppStatus();
+    return { running: child.running, url: child.running ? child.mount : undefined, version: currentVersion || undefined, child };
+  }
   return {
     running: appProcess !== null && !appProcess.killed,
     url: appProcess ? `http://localhost:${config.deploy.port}` : undefined,

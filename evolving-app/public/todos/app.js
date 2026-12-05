@@ -1,7 +1,7 @@
 // Todo List client‑side logic using the server API
 
-const API_TODOS = "/api/todos";
-const API_KANBAN = "/api/kanban";
+const API_TODOS = "api/todos";
+const API_KANBAN = "api/kanban";
 
 /** Fetch all todos from the server */
 async function loadTodos() {

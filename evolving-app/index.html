@@ -86,7 +86,7 @@
       el.textContent = "checking...";
       el.style.color = "#888";
       try {
-        const res = await fetch("/health");
+        const res = await fetch("health");
         const data = await res.json();
         el.textContent = data.status === "ok" ? "Online ✓" : "Error";
         el.style.color = data.status === "ok" ? "#5ee0c8" : "#ff6b6b";
@@ -103,7 +103,7 @@
     <p id="visitor-count" style="color:#666;font-size:12px"></p>
   </div>
   <script>
-    fetch("/api/visitors").then(r=>r.json()).then(d => {
+    fetch("api/visitors").then(r=>r.json()).then(d => {
       document.getElementById("greeting-text").textContent = d.greeting + "!";
       document.getElementById("visitor-count").textContent = "Visitor #" + d.count;
     }).catch(() => {});
@@ -129,7 +129,7 @@
   <script>function showToast(msg,type,ms){ms=ms||3000;const c=document.getElementById("toast-container");if(!c)return;const colors={success:"#5ee0c8",info:"#60a5fa",warn:"#fbbf24",error:"#f87171"};const t=document.createElement("div");t.textContent=msg;t.style.cssText="padding:10px 18px;background:#1e293b;color:"+(colors[type]||"#e2e8f0")+";border:1px solid "+(colors[type]||"rgba(96,165,250,0.3)")+";border-radius:8px;font-size:14px;opacity:0;transition:opacity 0.3s;cursor:pointer";t.onclick=()=>t.remove();c.appendChild(t);requestAnimationFrame(()=>t.style.opacity="1");setTimeout(()=>{t.style.opacity="0";setTimeout(()=>t.remove(),300)},ms)}showToast("Welcome! This app evolves itself.","info");</script>
 
   <div id="uptime-display" style="margin-top:16px;text-align:center;font-size:13px;color:#666"><span>Uptime: </span><span id="uptime-value">loading...</span></div>
-  <script>async function fetchUptime(){try{const r=await fetch("/health");const d=await r.json();const el=document.getElementById("uptime-value");if(el&&d.uptime){const s=Math.floor(d.uptime);const h=Math.floor(s/3600);const m=Math.floor((s%3600)/60);el.textContent=h>0?h+"h "+m+"m":m+"m "+s%60+"s"}}catch{const el=document.getElementById("uptime-value");if(el)el.textContent="offline"}}fetchUptime();setInterval(fetchUptime,60000);</script>
+  <script>async function fetchUptime(){try{const r=await fetch("health");const d=await r.json();const el=document.getElementById("uptime-value");if(el&&d.uptime){const s=Math.floor(d.uptime);const h=Math.floor(s/3600);const m=Math.floor((s%3600)/60);el.textContent=h>0?h+"h "+m+"m":m+"m "+s%60+"s"}}catch{const el=document.getElementById("uptime-value");if(el)el.textContent="offline"}}fetchUptime();setInterval(fetchUptime,60000);</script>
 
   <canvas id="particle-canvas" style="position:fixed;inset:0;z-index:-1;pointer-events:none"></canvas>
   <script>(function(){const c=document.getElementById("particle-canvas"),x=c.getContext("2d");let w,h,ps=[];function resize(){w=c.width=innerWidth;h=c.height=innerHeight}resize();addEventListener("resize",resize);for(let i=0;i<50;i++)ps.push({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2+0.5,dx:(Math.random()-0.5)*0.3,dy:(Math.random()-0.5)*0.3,o:Math.random()*0.3+0.1});function draw(){x.clearRect(0,0,w,h);ps.forEach(p=>{p.x+=p.dx;p.y+=p.dy;if(p.x<0)p.x=w;if(p.x>w)p.x=0;if(p.y<0)p.y=h;if(p.y>h)p.y=0;x.beginPath();x.arc(p.x,p.y,p.r,0,Math.PI*2);x.fillStyle="rgba(96,165,250,"+p.o+")";x.fill()});requestAnimationFrame(draw)}draw()})();</script>

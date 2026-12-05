@@ -533,3 +533,25 @@ test("every file of the merged change is pushed, including files only an earlier
   assert.equal(r.status, "SUCCEEDED", r.error);
   assert.deepEqual([...pushed].sort(), ["src/tags.mjs", "test/tags.test.mjs"]);
 });
+
+test("client code with absolute URLs fails the /app mount check; server code and relative URLs pass", () => {
+  const patch = [
+    "diff --git a/public/todos/app.js b/public/todos/app.js",
+    "+const res = await fetch(\"/api/kanban\");",
+    "+const ok = await fetch(\"api/kanban\");",
+    "+const cdn = await fetch(\"//cdn.example.com/x.js\");",
+    "diff --git a/index.html b/index.html",
+    "+<a href=\"/todos\">Todos</a>",
+    "+<a href=\"todos/\">Todos</a>",
+    "diff --git a/src/server.ts b/src/server.ts",
+    "+app.use(\"/api/kanban\", kanbanRoutes); fetch(\"/x\")",
+  ].join("\n");
+  const hits = V.absoluteClientUrls(patch);
+  assert.deepEqual(hits, ["public/todos/app.js: const res = await fetch(\"/api/kanban\");", "index.html: <a href=\"/todos\">Todos</a>"]);
+  const ok = { passed: true, ran: true, output: "# tests 3\n# pass 3\n# fail 0" };
+  const checks = { typescriptCheck: ok, buildCheck: ok, testCheck: ok };
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["public/todos/app.js"], testFiles: ["test/a.test.mjs"], testCasesAdded: 2, substantive: true, patch };
+  const r = V.verifyChange({ diff, checks, baseline: { ...checks, testCheck: { passed: true, ran: true, output: "# tests 1\n# pass 1\n# fail 0" } }, plannedFiles: ["public/todos/app.js"], goalTexts: ["kanban"] });
+  assert.equal(r.failure?.code, "absolute_urls");
+  assert.equal(r.checks.find((c) => c.id === "mount_safe")!.passed, false);
+});

@@ -112,6 +112,34 @@ export function testCounts(output: string): { total: number; passed: number; fai
   return null;
 }
 
+/** A file the browser loads: pages, and scripts outside the server's src/. */
+function isClientFile(path: string): boolean {
+  const f = path.toLowerCase();
+  if (classifyPath(f) !== "source") return false;
+  if (/\.html?$/.test(f)) return true;
+  return /\.m?js$/.test(f) && !/^src\//.test(f) && !/(^|\/)server\.m?js$/.test(f);
+}
+
+const ABSOLUTE_URL = [
+  /\bfetch\(\s*["'`]\/(?!\/)/,
+  /\b(?:src|href|action)\s*=\s*["']\/(?!\/)/,
+  /\b(?:location(?:\.href)?|window\.location)\s*=\s*["'`]\/(?!\/)/,
+  /\bnew\s+(?:EventSource|WebSocket|Request)\(\s*["'`]\/(?!\/)/,
+];
+
+/** Added lines in client files that use a root-absolute URL ("/api/x"); "file: line" each. */
+export function absoluteClientUrls(patch: string): string[] {
+  const hits: string[] = [];
+  let file = "";
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) { file = / b\/(.+)$/.exec(line)?.[1] ?? ""; continue; }
+    if (!line.startsWith("+") || line.startsWith("+++") || !isClientFile(file)) continue;
+    const body = line.slice(1);
+    if (ABSOLUTE_URL.some((re) => re.test(body))) hits.push(`${file}: ${body.trim().slice(0, 160)}`);
+  }
+  return hits;
+}
+
 const planWords = (texts: string[]) => [...new Set(texts.join(" ").toLowerCase().match(/[a-z][a-z0-9-]{4,}/g) || [])]
   .filter((w) => !/^(should|would|could|their|there|which|about|users?|makes?|using|every|after|before|other|these|those|added?|create|update|works?|page|feature|support)$/.test(w));
 
@@ -131,7 +159,7 @@ export function verifyChange(input: {
   const out: CheckOutcome[] = [];
   // Several checks can fail at once; report the one that explains the others
   // (a syntax error also fails the tests, so "compile" wins).
-  const PRIORITY = ["compile", "build", "no_changes", "tests", "regression", "not_substantive", "missing_tests", "irrelevant"];
+  const PRIORITY = ["compile", "build", "no_changes", "tests", "regression", "absolute_urls", "not_substantive", "missing_tests", "irrelevant"];
   const found: ClassifiedFailure[] = [];
   const fail = (f: ClassifiedFailure) => { found.push(f); };
 
@@ -184,6 +212,13 @@ export function verifyChange(input: {
       : preExisting ? "No new type or build errors (some errors already existed before this change)" : "tsc and build passed" });
   if (!compileOk) fail(correctable("compile", out[4].detail));
   else if (!buildOk) fail(correctable("build", out[4].detail));
+
+  // 5b. Works under the /app mount: client code must not use absolute URLs, which would
+  // reach the control room instead of the app's own server.
+  const absolute = absoluteClientUrls(diff.patch);
+  out.push({ id: "mount_safe", name: "Works under the /app mount", passed: absolute.length === 0,
+    detail: absolute.length ? `Absolute URLs in client code (use relative ones, e.g. "api/x", "todos/app.js"):\n${absolute.slice(0, 8).join("\n")}` : "Client code uses relative URLs" });
+  if (absolute.length) fail(correctable("absolute_urls", out[out.length - 1].detail));
 
   // 7. No regression: nothing that passed on the untouched code fails now.
   const regressed: string[] = [];

@@ -9,6 +9,7 @@ import { backupAfterChanges } from "../db/persist.js";
 import { resolve } from "path";
 import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
+import { childAppProxy, startChildApp } from "../deploy/child-app.js";
 
 const log = childLogger("server");
 const app = express();
@@ -18,6 +19,9 @@ app.use(compression());
 // Same-origin only unless EVOLVE_CORS_ORIGINS lists other origins.
 const corsOrigins = config.security.corsOrigins.split(",").map((o) => o.trim()).filter(Boolean);
 if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
+// The child app's own server handles /app/* (its pages and its /api/*) when it is
+// running; before the body parser so request bodies stream through untouched.
+app.use("/app", childAppProxy);
 app.use(express.json());
 
 app.use((_req, res, next) => {
@@ -56,6 +60,9 @@ app.get("*", (_req, res) => {
 app.listen(config.server.port, () => {
   import("../db/persist.js").then(({ backupOnShutdown }) => backupOnShutdown()).catch(() => {});
   import("../deploy/update-gate.js").then(({ startUpdateGate }) => startUpdateGate()).catch(() => {});
+  if (process.env.EVOLVE_CHILD_SERVER !== "false") {
+    void startChildApp(config.app.dir, "boot").then((r) => log.info({ ok: r.ok }, r.log)).catch((e) => log.warn({ error: (e as Error).message }, "Child app did not start"));
+  }
   log.info("Control Room running at http://localhost:%d", config.server.port);
   void boot().catch((e) => log.error({ error: (e as Error).message }, "Boot sequence failed"));
 });

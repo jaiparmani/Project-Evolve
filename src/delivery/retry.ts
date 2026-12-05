@@ -129,6 +129,7 @@ export function correctiveStrategy(f: ClassifiedFailure): string {
     case "irrelevant": return "The changes did not touch the planned area. Implement the milestone in the planned files.";
     case "review_rejected": return "Address every issue the reviewer raised; cite how each one is fixed.";
     case "acceptance": return "Complete every acceptance criterion still failing; do not stop at a partial implementation.";
+    case "absolute_urls": return "The app runs under /app/ with <base href=\"/app/\">: replace every absolute URL listed (\"/api/x\", \"/todos\") with a relative one (\"api/x\", \"todos/\").";
     case "missing_dependency": return "Do not use packages that are not installed: implement with the app's existing dependencies or Node built-ins.";
     default: return "Read the error, find its cause, and change the approach: do not repeat the previous attempt.";
   }

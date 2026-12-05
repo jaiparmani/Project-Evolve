@@ -64,6 +64,20 @@ All ten must pass for SUCCEEDED:
 9. **Committed:** merged with `--no-ff`.
 10. **Results persisted.**
 
+There is also an extra static check, **Works under the /app mount**: added client-side code must not use
+root-absolute URLs (`fetch("/api/x")`, `href="/todos"`). The child app runs behind `/app/`, so those would
+reach the control room instead of the child's own server.
+
+## How the running app reflects a delivery
+
+The control room builds the child app (`npm install --include=dev`, `npm run build`) and runs its own server
+(`dist/server.js`) on `DEPLOY_PORT`, with `BASE_PATH=/app/` (`src/deploy/child-app.ts`). `/app/*` is proxied to it,
+including its `/api/*`. Pages get `<base href="/app/">`, so their relative URLs resolve under the mount. The child
+starts at boot, restarts after a crash (at most 5 times in 10 minutes), and `/app` falls back to static files
+while it is down. A delivery merges and pushes code but does not restart the running child unless
+`EVOLVE_AUTO_DEPLOY=true`; **Delivery → Deploy** (`POST /api/delivery/deploy`) rebuilds and restarts it.
+Set `EVOLVE_CHILD_SERVER=false` to keep the old static-only serving.
+
 When the code gates pass but review or acceptance keeps failing, the result is
 PARTIALLY_SUCCEEDED. The work is saved as a patch on the milestone and resumed next time;
 it is never committed.

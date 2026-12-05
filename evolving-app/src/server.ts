@@ -9,9 +9,33 @@ import kanbanRoutes from "./routes/kanbanRoutes.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3001;
+// Where the app is mounted. In production the control room serves it under /app/;
+// pages get a <base href> so their relative URLs (api/..., todos/...) resolve there.
+const BASE_PATH = normaliseBase(process.env.BASE_PATH || "/");
+const PUBLIC_DIR = resolve(__dirname, "../public");
 
-// Security headers
-app.use(helmet());
+function normaliseBase(b: string): string {
+  const withLead = b.startsWith("/") ? b : `/${b}`;
+  return withLead.endsWith("/") ? withLead : `${withLead}/`;
+}
+
+/** Send an HTML page with <base href> set to where the app is mounted. */
+function sendPage(res: Response, file: string): void {
+  const html = readFileSync(file, "utf-8");
+  const withBase = /<base\s/i.test(html) ? html : html.replace(/<head([^>]*)>/i, `<head$1>\n  <base href="${BASE_PATH}">`);
+  res.type("html").send(withBase);
+}
+
+// Security headers. The pages use inline scripts and handlers, so CSP allows them.
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      "script-src": ["'self'", "'unsafe-inline'"],
+      "script-src-attr": ["'unsafe-inline'"],
+      "style-src": ["'self'", "'unsafe-inline'", "https:"],
+    },
+  },
+}));
 // JSON body parsing
 app.use(express.json());
 
@@ -22,16 +46,18 @@ app.get("/health", (req: Request, res: Response) => {
 
 // Serve static HTML pages
 app.get("/", (req: Request, res: Response) => {
-  res.type("html").send(readFileSync(resolve(__dirname, "../index.html"), "utf-8"));
+  sendPage(res, resolve(__dirname, "../index.html"));
 });
 
-app.get("/dashboard", (req: Request, res: Response) => {
-  res.type("html").send(readFileSync(resolve(__dirname, "../public", "dashboard.html"), "utf-8"));
-});
-
+// /todos and /todos/ match the same route in Express 5. Without the slash, redirect
+// (relatively, so it stays under the mount point): the page's relative URLs need it.
 app.get("/todos", (req: Request, res: Response) => {
-  res.type("html").send(readFileSync(resolve(__dirname, "../public", "todos", "index.html"), "utf-8"));
+  if (!req.originalUrl.split("?")[0].endsWith("/")) return res.redirect(301, "todos/");
+  sendPage(res, resolve(PUBLIC_DIR, "todos", "index.html"));
 });
+
+// Page assets (todos/app.js, todos/styles.css, …). Directory redirects are handled above.
+app.use(express.static(PUBLIC_DIR, { index: false, redirect: false, maxAge: "5m" }));
 
 // API routes
 app.use("/api/todos", todoRoutes);

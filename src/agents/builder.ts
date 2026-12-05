@@ -166,7 +166,7 @@ ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
     : "- Do NOT create test files unless the plan specifically asks for tests."}
 - Every file under "Files to create" MUST appear in "changes" with full content. Skipping one means the goal is not met.
-- The app is served as static files under /app/: link every new page or script from index.html (or the shared navigation) so users can reach it.`;
+- In production the app's own server runs behind the path prefix /app/ and every page gets <base href="/app/">. So in HTML and client-side JavaScript use RELATIVE URLs with no leading slash: fetch("api/kanban"), <script src="todos/app.js">, <a href="todos/">. Never "/api/...", "/todos" or other absolute paths: they would reach a different server. Serve new HTML pages through the server's sendPage() helper (it adds the <base>), and link every new page from index.html (or the shared navigation) so users can reach it.`;
 
   let changes: FileChange[] = [];
   try {
