@@ -162,6 +162,8 @@ CRITICAL RULES:
 - You may create several new files (pages, scripts, styles, API routes) and wire them together.
 - Preserve existing features unless the plan says to replace them.
 - Make sure the server can still start after your changes.
+- Express 5 and @types/express 5 (TypeScript, strict): req.params.x and req.query.x are typed string | string[] (or ParsedQs), so convert before use: const name = String(req.params.name). Path patterns use Express 5 syntax ("/*splat", not "*"). Import types with "import type { Request, Response } from 'express'".
+- Test files must match the app's test script pattern (e.g. test/<name>.test.mjs) and use node:test (import { test } from "node:test"; import assert from "node:assert/strict").
 ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
     : "- Do NOT create test files unless the plan specifically asks for tests."}
