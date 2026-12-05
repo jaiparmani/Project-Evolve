@@ -3,6 +3,8 @@
 name = "evolve-scheduler-tick"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
+# Deploys only to this Cloudflare account; wrangler refuses if you're logged in to another one.
+account_id = "3d6d99295e10ee651d3f59b540169155"
 
 # Every hour at :05 (UTC). Five minutes past the hour lands inside the slot the
 # server's own timer would use; duplicate triggers in one slot do nothing.
@@ -11,7 +13,7 @@ crons = ["5 * * * *"]
 
 [vars]
 # Base URL of the Project Evolve service, no trailing slash. Set this before deploying.
-EVOLVE_URL = ""
+EVOLVE_URL = "https://project-evolve-ipkl.onrender.com"
 
 # The admin token is a secret, never put it here:
 #   npx wrangler secret put EVOLVE_ADMIN_TOKEN
