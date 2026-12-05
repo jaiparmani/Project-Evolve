@@ -240,6 +240,7 @@ apiRouter.get("/delivery/current", async (_req, res) => {
   res.json({
     iteration: it ?? null,
     phases: detail?.phases ?? [],
+    summary: detail?.summary ?? null,
     running: getRunning(),
     feature: active ? featureView(active) : null,
     objective,
@@ -317,7 +318,7 @@ apiRouter.get("/delivery/iterations", async (req, res) => {
 async function iterationDetail(id: string) {
   const { sqlite } = await import("../db/index.js");
   const { transitions } = await import("../delivery/state.js");
-  const { buildPhases } = await import("../delivery/phases.js");
+  const { buildPhases, summarizeRecovery } = await import("../delivery/phases.js");
   const it = sqlite.prepare("SELECT * FROM delivery_iterations WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!it) return null;
   const parse = (v: unknown) => { try { return typeof v === "string" ? JSON.parse(v) : v; } catch { return v; } };
@@ -331,7 +332,10 @@ async function iterationDetail(id: string) {
     transitions: trs,
     attempts,
     llm,
-    phases: buildPhases({ status: String(it.status), state: (it.state as string) ?? null, transitions: trs, attempts, llm, verification, commitSha: it.commit_sha as string | null, error: it.error as string | null }),
+    ...(() => {
+      const phases = buildPhases({ status: String(it.status), state: (it.state as string) ?? null, transitions: trs, attempts, llm, verification, commitSha: it.commit_sha as string | null, error: it.error as string | null });
+      return { phases, summary: summarizeRecovery(phases, llm) };
+    })(),
   };
 }
 

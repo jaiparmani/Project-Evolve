@@ -174,6 +174,12 @@
     .dl-now .k { font-size: 12px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
     .dl-now .v { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
     .dl-title { font-size: 17px; font-weight: 600; margin: 2px 0 4px; }
+    .rc { margin-top: 10px; display: grid; gap: 6px; }
+    .rc-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 10px 12px; background: var(--surface-2); border-radius: 10px; }
+    .rc-line { font-size: 12.5px; color: var(--text-2); display: grid; grid-template-columns: 110px 1fr; gap: 8px; overflow-wrap: anywhere; }
+    .rc-line span { color: var(--text-3); text-transform: uppercase; font-size: 11px; letter-spacing: .04em; padding-top: 1px; }
+    .rc-line.bad { color: var(--danger); }
+    @media (max-width: 640px) { .rc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rc-line { grid-template-columns: 1fr; gap: 2px; } }
     .phases { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
     .phases-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 18px; }
     .phases-head h3 { margin: 0; font-size: 14px; }
@@ -1181,7 +1187,7 @@
     let loading = false;
     let refreshTimer = null;
 
-    const isRunning = () => !!state.status?.worker?.is_running || state.cycles.some((c) => c.status === 'running') || LIVE_D.has(state.delivery?.current?.iteration?.status);
+    const isRunning = () => !!state.status?.worker?.is_running || state.cycles.some((c) => c.status === 'running') || itLive(state.delivery?.current?.iteration);
     function engineState() {
       if (isRunning()) return ['info', 'Cycle running'];
       if (state.loop?.active) return ['success', 'Scheduled'];
@@ -1341,11 +1347,14 @@
       SUCCEEDED: ['success', 'Succeeded'], PARTIALLY_SUCCEEDED: ['warning', 'Partial'], FAILED: ['danger', 'Failed'],
       BUDGET_EXHAUSTED: ['warning', 'Budget exhausted'], CANCELLED: ['neutral', 'Cancelled'], NO_WORK: ['neutral', 'No work'],
       RETRYING: ['info', 'Retrying'], QUEUED: ['neutral', 'Queued'], PLANNING: ['info', 'Planning'], IMPLEMENTING: ['info', 'Implementing'],
-      TESTING: ['info', 'Testing'], REVIEWING: ['info', 'Reviewing'],
+      TESTING: ['info', 'Testing'], REVIEWING: ['info', 'Reviewing'], RECOVERING: ['info', 'Recovering'], BLOCKED: ['danger', 'Blocked'],
       done: ['success', 'Done'], in_progress: ['info', 'In progress'], partial: ['warning', 'Partly done'], pending: ['neutral', 'Pending'], blocked: ['danger', 'Blocked'],
       active: ['info', 'Active'], planned: ['accent', 'Planned'], proposed: ['neutral', 'Proposed'], completed: ['success', 'Completed'], deferred: ['neutral', 'Deferred'],
     };
-    const LIVE_D = new Set(['PLANNING', 'IMPLEMENTING', 'TESTING', 'REVIEWING', 'QUEUED']);
+    const LIVE_D = new Set(['PLANNING', 'IMPLEMENTING', 'TESTING', 'REVIEWING', 'RECOVERING', 'QUEUED']);
+    const END_STATES = new Set(['ITERATION_SUCCEEDED', 'ITERATION_PARTIAL', 'ITERATION_FAILED', 'ITERATION_BLOCKED', 'RETRY_SCHEDULED', 'BUDGET_EXHAUSTED', 'CANCELLED', 'NO_WORK']);
+    // Corrections run under status RETRYING; an iteration is live until it reaches an end state.
+    const itLive = (it) => !!it && (LIVE_D.has(it.status) || (it.status === 'RETRYING' && it.state && !END_STATES.has(it.state)));
     const dbadge = (st) => { const [k, l] = DSTATUS[st] || ['neutral', cap(String(st || 'unknown').toLowerCase())]; return `<span class="badge ${k}">${LIVE_D.has(st) ? '<span class="dot pulse"></span>' : ''}${esc(l)}</span>`; };
     const human = (s) => cap(String(s || '').toLowerCase().replace(/_/g, ' '));
 
@@ -1361,7 +1370,7 @@
       const f = c.feature;
       const done = (c.milestones || []).filter((m) => m.status === 'done').length;
       const cur = (c.milestones || []).find((m) => m.id === it?.milestone_id) || (c.milestones || []).find((m) => m.status !== 'done');
-      const live = it && LIVE_D.has(it.status);
+      const live = itLive(it);
       const nr = c.nextRetry || c.next_retry;
       const nextRetry = nr ? `${new Date(nr.due_at).toLocaleTimeString()} (${esc(nr.failure_class)})` : '—';
       const left = c.budget?.remaining?.available;
@@ -1395,14 +1404,14 @@
       const lastFailed = ps.map((p) => p.status).lastIndexOf('failed');
       const rows = ps.map((p, i) => {
         const key = `${it.id}:${p.key}`;
-        const open = phaseOpen.has(key) ? phaseOpen.get(key) : (p.status === 'running' || (i === lastFailed && !LIVE_D.has(it.status)));
+        const open = phaseOpen.has(key) ? phaseOpen.get(key) : (p.status === 'running' || (i === lastFailed && !itLive(it)));
         const ic = p.status === 'done' ? icon('check', 13) : p.status === 'failed' ? icon('x', 13) : p.status === 'running' ? '<span class="dot pulse" style="background:#fff"></span>' : icon('repeat', 12);
         const logs = (p.logs || []).map((l) => `<div class="${esc(l.level)}"><span>${esc(new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</span>${esc(l.text)}</div>`).join('');
         return `<details class="ph ${esc(p.status)}" data-phase="${esc(key)}"${open ? ' open' : ''}>
           <summary>
             <span class="ph-dot">${ic}</span>
             <div class="ph-main"><div class="ph-name">${esc(p.name)}</div>${p.summary ? `<div class="ph-sum" title="${esc(p.summary)}">${esc(p.summary)}</div>` : ''}</div>
-            <div class="ph-meta"><span class="agent">${esc(cap(p.agent || ''))} · </span>${p.status === 'running' ? 'running ' : ''}${fmtDur(p.durationMs)}</div>
+            <div class="ph-meta"><span class="agent">${esc(cap(p.agent || ''))} · </span>${p.status === 'running' ? 'running ' : ''}${fmtDur(p.duration_ms)}</div>
             <span class="ph-chev">${icon('chevron', 14)}</span>
           </summary>
           <div class="ph-body">
@@ -1411,7 +1420,21 @@
           </div>
         </details>`;
       }).join('');
-      return `<div class="phases-head"><h3>Phases</h3><span class="muted" style="font-size:12px">${ps.length} step${ps.length === 1 ? '' : 's'}${LIVE_D.has(it.status) ? ' · updates every 10s' : ''}</span></div><div class="phases">${rows}</div>`;
+      return `<div class="phases-head"><h3>Phases</h3><span class="muted" style="font-size:12px">${ps.length} step${ps.length === 1 ? '' : 's'}${itLive(it) ? ' · updates every 10s' : ''}</span></div>${recoveryBlock(c.summary)}<div class="phases">${rows}</div>`;
+    }
+    // How the team is doing: attempts, failures, recoveries, the latest diagnosis and next step.
+    function recoveryBlock(sm) {
+      if (!sm) return '';
+      const stat = (k, v) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
+      const line = (k, v, cls = '') => v ? `<div class="rc-line ${cls}"><span>${k}</span>${esc(v)}</div>` : '';
+      return `<div class="rc">
+        <div class="dl-now rc-stats">
+          ${stat('Implementation attempts', sm.implement_attempts)}${stat('Test failures', sm.test_failures)}
+          ${stat('Recoveries', sm.recoveries + (sm.scope_reduced ? ' · scope reduced' : ''))}${stat('LLM', `${sm.llm_calls} calls · ${Math.round((sm.tokens || 0) / 1000)}k tokens`)}
+          ${stat('Time', fmtDur(sm.duration_ms) || '—')}
+        </div>
+        ${line('Latest failure', sm.latest_failure, 'bad')}${line('Diagnosis', sm.latest_diagnosis)}${line('Next action', sm.latest_action)}
+      </div>`;
     }
     document.addEventListener('toggle', (e) => { const d = e.target; if (d?.dataset?.phase) phaseOpen.set(d.dataset.phase, d.open); }, true);
 
@@ -1507,7 +1530,7 @@
       $('#drawerBody').innerHTML = `
         <div class="badges">${dbadge(it.status)}${it.commit_sha ? `<span class="tag mono">${esc(it.commit_sha.slice(0, 10))}</span>` : ''}${it.recovered ? '<span class="tag">recovered</span>' : ''}</div>
         ${it.error ? `<p>${esc(it.error)}</p>` : ''}
-        ${phasesBlock({ iteration: it, phases: it.phases })}
+        ${phasesBlock({ iteration: it, phases: it.phases, summary: it.summary })}
         <div class="dl-section">
           <h3>Verification</h3>
           ${v?.checks ? `<ul class="checks">${v.checks.map((c) => `<li><span class="${c.passed ? 'ok' : 'no'}">${icon(c.passed ? 'check' : 'x', 15)}</span><div><div>${esc(c.name)}</div><div class="d">${esc(c.detail)}</div></div></li>`).join('')}</ul>` : '<p class="muted">Not verified (the iteration stopped before testing).</p>'}

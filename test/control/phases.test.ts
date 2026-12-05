@@ -98,3 +98,48 @@ test("check results stay short enough to keep in a transition", () => {
   assert.equal(r[0].detail.length, 100);
   assert.equal(r[1].detail.length, 260);
 });
+
+test("recovery and scope reduction read as their own steps, and the summary counts the work", async () => {
+  const { summarizeRecovery } = await import("../../src/delivery/phases.ts");
+  const strategy = "Recovery diagnosis: views are read from dist/ but tsc does not copy them\nRequired approach: read templates from ../src/views\nFix the type errors.";
+  const trs = [
+    tr(0, "QUEUED", "schedule"), tr(1, "FEATURE_SELECTED", { feature: "Pages" }), tr(2, "MILESTONE_SELECTED", { milestone: "Routing", seq: 1 }),
+    tr(3, "IMPLEMENTATION_STARTED", { attempt: 1 }), tr(10, "IMPLEMENTATION_COMPLETED", { files: ["src/server.ts"] }), tr(10, "TESTING"),
+    tr(20, "VALIDATION_FAILED", { code: "runtime", checks: ["Runs and serves its pages"] }), tr(20, "FAILURE_ANALYSIS", { code: "runtime" }),
+    tr(21, "RECOVERY", { mode: "diagnose", reason: "the same failure twice: runtime" }),
+    tr(40, "CORRECTION", { strategy, rootCause: "GET /tools/x → 500" }), tr(40, "RETRY", { correction: 1 }),
+    tr(41, "IMPLEMENTATION_STARTED", { attempt: 2 }), tr(50, "IMPLEMENTATION_COMPLETED", { files: ["src/server.ts"] }), tr(50, "TESTING"),
+    tr(60, "VALIDATION_FAILED", { code: "tests", checks: ["Tests execute and pass"] }), tr(60, "FAILURE_ANALYSIS", { code: "tests" }),
+    tr(61, "RECOVERY", { mode: "reduce", reason: "5 engineering attempts without a passing change" }),
+    tr(80, "SCOPE_REDUCED", { milestone: "Overview page only", acceptance: ["/tools/overview/ loads"], remaining: "Other tool pages", remainingSeq: 2 }),
+    tr(80, "CORRECTION", { strategy, rootCause: "x" }), tr(80, "RETRY", { correction: 2 }),
+    tr(81, "IMPLEMENTATION_STARTED", { attempt: 3 }), tr(90, "ITERATION_BLOCKED", "Blocked after 3 correction(s) and 2 recovery round(s) in this run.\nLast failure: tests: x\nTo continue: unblock the feature from the dashboard."),
+  ];
+  const llm = [{ agent: "analyse", status: "ok", input_tokens: 1000, output_tokens: 500, created_at: T(30) }, { agent: "implement", status: "ok", input_tokens: 2000, output_tokens: 3000, created_at: T(5) }];
+  const ps = buildPhases({ status: "BLOCKED", state: "ITERATION_BLOCKED", transitions: trs, attempts: [], llm });
+  const names = ps.map((p) => p.name);
+  assert.ok(names.includes("Recovery · diagnose") && names.includes("Recovery · reduce scope"), names.join(" | "));
+  const diag = ps.find((p) => p.name === "Recovery · diagnose")!;
+  assert.match(diag.summary, /^Diagnosis: views are read from dist/);
+  assert.ok(diag.output.includes("New approach: read templates from ../src/views"));
+  assert.ok(diag.logs.some((l) => /LLM analyse/.test(l.text)), "the recovery request is logged in its step");
+  const red = ps.find((p) => p.name === "Recovery · reduce scope")!;
+  assert.equal(red.summary, 'Reduced to "Overview page only"');
+  assert.ok(red.output.includes("Kept for later as milestone 2: Other tool pages"));
+  const end = ps[ps.length - 1];
+  assert.equal(end.name, "Blocked: needs attention");
+  assert.equal(end.status, "failed");
+  assert.ok(end.output.some((o) => /To continue: unblock/.test(o)));
+
+  const sm = summarizeRecovery(ps, llm);
+  assert.equal(sm.implementAttempts, 3);
+  assert.equal(sm.testFailures, 2);
+  assert.equal(sm.recoveries, 2);
+  assert.equal(sm.scopeReduced, true);
+  assert.match(sm.latestFailure!, /Tests execute and pass/);
+  assert.match(sm.latestDiagnosis!, /tsc does not copy them/);
+  assert.equal(sm.latestAction, "read templates from ../src/views");
+  assert.equal(sm.llmCalls, 2);
+  assert.equal(sm.tokens, 6500);
+  assert.equal(sm.durationMs, 90_000);
+});
