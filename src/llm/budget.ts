@@ -401,6 +401,12 @@ function transport(): LLMClient { return (client ??= new LLMClient()); }
 export interface BudgetedCallOptions {
   /** Which model to ask for; "" lets the gateway choose. */
   model?: string;
+  /**
+   * Models for the retries of this call, in order: a timeout, server error,
+   * refused model or invalid JSON is retried on the next one instead of the
+   * same model. Each request is still budgeted. Allows up to 3 requests.
+   */
+  fallbackModels?: string[];
   maxTokens?: number;
   timeoutMs?: number;
   /** Parse the reply as JSON (re-asking once if it isn't, as the retry). */
@@ -425,13 +431,15 @@ export async function budgetedCall<T = Record<string, unknown>>(
   messages: LLMMessage[],
   opts: BudgetedCallOptions = {},
 ): Promise<BudgetedResult<T>> {
-  const model = opts.model ?? "";
-  const promptHash = createHash("sha256").update(agent + "\n" + model + "\n" + JSON.stringify(messages)).digest("hex").slice(0, 32);
-  const maxAttempts = getPolicy().maxAttemptsPerCall;
+  const chain = [opts.model ?? "", ...(opts.fallbackModels ?? [])].filter((m, i, a) => a.indexOf(m) === i);
+  const promptHash = createHash("sha256").update(agent + "\n" + chain[0] + "\n" + JSON.stringify(messages)).digest("hex").slice(0, 32);
+  const maxAttempts = Math.min(3, Math.max(getPolicy().maxAttemptsPerCall, chain.length));
   let msgs = messages;
   let lastError: LLMCallError | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const model = chain[Math.min(attempt - 1, chain.length - 1)];
+    const nextIsOtherModel = attempt < maxAttempts && chain[Math.min(attempt, chain.length - 1)] !== model;
     preflight(agent, msgs, model, attempt, promptHash);
     const inputEstimate = estimateTokens(msgs);
     const rowId = ledgerInsert({ agent, model, attempt, status: "pending", promptHash, inputTokens: inputEstimate });
@@ -468,7 +476,8 @@ export async function budgetedCall<T = Record<string, unknown>>(
       }
 
       recordFailure(msg.slice(0, 200));
-      const retryable = status === null || status >= 500;
+      // A model the provider refuses (4xx) is worth one try on another model.
+      const retryable = status === null || status >= 500 || nextIsOtherModel;
       lastError = new LLMCallError(`LLM request failed (${agent}): ${msg.slice(0, 300)}`, "unavailable", "global", null, status);
       if (!retryable) throw lastError;
       if (attempt < maxAttempts) { await sleep(2000); continue; }

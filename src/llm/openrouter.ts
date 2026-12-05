@@ -165,7 +165,58 @@ export function extractJson(text: string, expectKey?: string): Record<string, un
   }
 
   if (fallback) return fallback;
+  // Last resort: repair the usual breakage of long replies (raw newlines in
+  // strings, trailing commas, a reply cut off mid-way) instead of discarding it.
+  const start = cleaned.indexOf("{");
+  if (start >= 0) {
+    try {
+      const parsed = JSON.parse(repairJson(cleaned.slice(start)));
+      if (typeof parsed === "object" && parsed !== null) return parsed;
+    } catch {}
+  }
   throw new LLMError("Could not extract JSON from response");
+}
+
+/**
+ * Best-effort repair of a JSON object: escapes control characters inside
+ * strings, drops trailing commas, and if the text is cut off, keeps everything
+ * up to the last complete value and closes the open brackets. A truncated
+ * {"changes":[{a},{b},{c... becomes {"changes":[{a},{b}]}.
+ */
+export function repairJson(text: string): string {
+  let out = "";
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  // Where the text was last cut-safe: after a complete value, with its stack.
+  let safeLen = 0;
+  let safeStack: string[] = [];
+  const CTRL: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) { escaped = false; out += ch; continue; }
+      if (ch === "\\") { escaped = true; out += ch; continue; }
+      if (ch === '"') { inString = false; out += ch; continue; }
+      if (ch < " ") { out += CTRL[ch] ?? ""; continue; }
+      out += ch;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === "{" || ch === "[") { stack.push(ch === "{" ? "}" : "]"); out += ch; continue; }
+    if (ch === "}" || ch === "]") {
+      out = out.replace(/,\s*$/, "");
+      if (stack.length === 0) break;
+      out += stack.pop();
+      if (stack.length === 0) return out;
+      safeLen = out.length; safeStack = [...stack];
+      continue;
+    }
+    out += ch;
+  }
+  // Cut off: keep what was complete and close what is still open.
+  const kept = out.slice(0, safeLen).replace(/,\s*$/, "");
+  return kept + [...safeStack].reverse().join("");
 }
 
 function jsonSpans(text: string): string[] {

@@ -151,10 +151,11 @@ test("per-phase iteration caps can be raised and are saved with the policy", () 
   assert.throws(() => B.setPolicy({ agentIterationCaps: { implement: -1 } }));
 });
 
-test("implement calls ask the gateway for a strong model; overrides are saved per task", async () => {
+test("implement calls ask the gateway for a fast strong model with fallbacks; overrides are saved per task", async () => {
   const R = await import("../../src/llm/router.ts");
   sqlite.exec("DELETE FROM system_config WHERE key = 'llm_task_models'");
   assert.equal(R.gatewayTaskModels().implement, R.DEFAULT_GATEWAY_TASK_MODELS.implement);
+  assert.ok((R.GATEWAY_FALLBACK_MODELS.implement ?? []).length >= 2, "implement has fallbacks for a slow or failing model");
   assert.equal(R.gatewayTaskModels().plan, undefined, "other tasks let the gateway choose");
   R.setGatewayTaskModels({ review: "some/model:free", implement: "" });
   assert.equal(R.gatewayTaskModels().review, "some/model:free");
@@ -164,4 +165,32 @@ test("implement calls ask the gateway for a strong model; overrides are saved pe
   assert.throws(() => R.setGatewayTaskModels({ nope: "x" }));
   assert.throws(() => R.setGatewayTaskModels({ plan: "has space" }));
   sqlite.exec("DELETE FROM system_config WHERE key = 'llm_task_models'");
+});
+
+test("a failed or unusable reply is retried on the next model in the chain, each request budgeted", async () => {
+  const model = (i: number) => JSON.parse(gw.bodies[i]).model;
+  // Timeout-like server error on the first model, invalid JSON on the second, success on the third.
+  gw.reply(errorReply(504), okReply("nope, prose"), okReply('{"changes": []}'));
+  const r = await B.budgetedCall<{ changes: unknown[] }>("implement", msgs, { model: "a/fast:free", fallbackModels: ["b/strong:free", ""], jsonMode: true });
+  assert.deepEqual(r.data.changes, []);
+  assert.equal(gw.requests, 3, "three models, three requests (policy allows 2; a chain of 3 may use 3)");
+  assert.equal(model(0), "a/fast:free");
+  assert.equal(model(1), "b/strong:free");
+  assert.ok(!["a/fast:free", "b/strong:free"].includes(model(2)), "the last fallback (\"\") uses the default model / gateway choice");
+  assert.equal(ledger(), 3, "every request is in the ledger");
+
+  // A model the provider refuses (4xx) is tried on the next one, not given up on.
+  gw.reset();
+  gw.reply(errorReply(400), okReply("ok"));
+  const r2 = await B.budgetedCall("implement", msgs, { model: "gone/model:free", fallbackModels: ["b/strong:free"] });
+  assert.equal(r2.content, "ok");
+  assert.equal(gw.requests, 2);
+});
+
+test("a long reply that is cut off or has raw newlines is repaired, keeping only complete entries", async () => {
+  const { extractJson } = await import("../../src/llm/openrouter.ts");
+  const cut = '{"changes":[{"path":"a.ts","content":"line 1\nline 2"},{"path":"b.ts","content":"const x = 1;"},{"path":"c.ts","content":"export funct';
+  assert.deepEqual(extractJson(cut), { changes: [{ path: "a.ts", content: "line 1\nline 2" }, { path: "b.ts", content: "const x = 1;" }] });
+  assert.deepEqual(extractJson('Sure:\n{"a": [1, 2,], "b": "x",}'), { a: [1, 2], b: "x" });
+  assert.throws(() => extractJson("no json here"));
 });

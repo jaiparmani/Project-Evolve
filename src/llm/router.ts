@@ -103,7 +103,19 @@ export async function selectModel(task: TaskType): Promise<string> {
  * Override per task with PUT /api/llm/models (saved) or LLM_MODEL_<TASK> (env).
  */
 export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
-  implement: "nvidia/nemotron-3-ultra-550b-a55b:free",
+  implement: "openai/gpt-oss-120b:free",
+};
+
+/**
+ * Where a call goes when its model times out, errors or returns unusable JSON.
+ * Implement calls were the main cause of failed iterations: the slow model
+ * often ran past the gateway's ~300 s limit, losing the whole attempt.
+ * "" = the gateway's own choice.
+ */
+export const GATEWAY_FALLBACK_MODELS: Partial<Record<TaskType, string[]>> = {
+  implement: ["nvidia/nemotron-3-ultra-550b-a55b:free", ""],
+  plan: ["openai/gpt-oss-120b:free"],
+  review: ["openai/gpt-oss-120b:free"],
 };
 const TASK_MODELS_KEY = "llm_task_models";
 const TASKS: TaskType[] = ["observe", "strategize", "plan", "implement", "review", "classify", "summarize", "analyse"];
@@ -163,5 +175,7 @@ export async function chatForTask<T = Record<string, unknown>>(
   opts: { maxTokens?: number; jsonMode?: boolean; timeoutMs?: number } = {}
 ): Promise<BudgetedResult<T>> {
   const model = await modelForTask(task);
-  return budgetedCall<T>(task, messages, { model, maxTokens: opts.maxTokens, timeoutMs: opts.timeoutMs, jsonMode: opts.jsonMode });
+  const viaGateway = config.llm.provider === "gateway" && !!config.llm.gateway.token;
+  const fallbackModels = viaGateway ? (GATEWAY_FALLBACK_MODELS[task] ?? []).filter((m) => m !== model) : [];
+  return budgetedCall<T>(task, messages, { model, fallbackModels, maxTokens: opts.maxTokens, timeoutMs: opts.timeoutMs, jsonMode: opts.jsonMode });
 }
