@@ -120,3 +120,17 @@ test("a successful API change (e.g. the mode) is queued for backup; reads and re
   assert.equal(P.backupStatus().pending, "after settings change");
   await P.backupDb("flush");
 });
+
+test("a settings change is backed up within about a minute, not after the 15-minute gap", async () => {
+  sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES ('t5', 'x', ?)").run(new Date().toISOString());
+  await P.backupDb("upload so the gap starts now");
+  P.scheduleBackup(0, "routine change");
+  const routineDue = Date.parse(P.backupStatus().dueAt!);
+  assert.ok(routineDue - Date.now() > 10 * 60_000, "routine changes wait for the long gap");
+  P.scheduleBackup(15_000, "after settings change", { urgent: true });
+  const urgentDue = Date.parse(P.backupStatus().dueAt!);
+  assert.ok(urgentDue - Date.now() <= 61_000, `urgent change due in ${urgentDue - Date.now()} ms`);
+  P.scheduleBackup(0, "another routine change");
+  assert.equal(Date.parse(P.backupStatus().dueAt!), urgentDue, "a later routine request does not push it back");
+  await P.backupDb("flush");
+});

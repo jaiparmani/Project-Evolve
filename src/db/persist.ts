@@ -106,6 +106,7 @@ async function getRepoInfo(): Promise<{ owner: string; repo: string } | null> {
 //   - an upload is skipped when the file is unchanged since the last one;
 //   - the file is gzip-compressed.
 const MIN_GAP_MS = Math.max(1, Number(process.env.EVOLVE_BACKUP_MIN_INTERVAL_MINUTES) || 15) * 60_000;
+const URGENT_GAP_MS = 60_000;
 let backupChain: Promise<void> = Promise.resolve();
 let backupTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingReason: string | null = null;
@@ -137,10 +138,18 @@ export function backupDb(reason = "after evolution cycle"): Promise<void> {
  * upload: it happens after `delayMs`, but never sooner than MIN_GAP_MS after
  * the previous upload.
  */
-export function scheduleBackup(delayMs = 15_000, reason = "after idea changes"): void {
+let backupDueAt = 0;
+export function scheduleBackup(delayMs = 15_000, reason = "after idea changes", opts: { urgent?: boolean } = {}): void {
   pendingReason = pendingReason ?? reason;
-  if (backupTimer) return; // one is already scheduled; it will include this change
-  const wait = Math.max(delayMs, lastUploadAt + MIN_GAP_MS - Date.now());
+  // Urgent (a setting changed through the API): don't wait out the full gap,
+  // or a redeploy within it restores the old value. Still at most one a minute.
+  const gap = opts.urgent ? Math.min(MIN_GAP_MS, URGENT_GAP_MS) : MIN_GAP_MS;
+  const wait = Math.max(delayMs, lastUploadAt + gap - Date.now());
+  if (backupTimer) {
+    if (Date.now() + wait >= backupDueAt) return; // the scheduled one comes soon enough and includes this change
+    clearTimeout(backupTimer);
+  }
+  backupDueAt = Date.now() + wait;
   backupTimer = setTimeout(() => { backupTimer = null; void backupDb(pendingReason || reason); }, wait);
   backupTimer.unref?.();
 }
@@ -157,7 +166,7 @@ export function backupAfterChanges(
   next: () => void,
 ): void {
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
-    res.on("finish", () => { if (res.statusCode < 400) scheduleBackup(15_000, "after settings change"); });
+    res.on("finish", () => { if (res.statusCode < 400) scheduleBackup(15_000, "after settings change", { urgent: true }); });
   }
   next();
 }
@@ -168,6 +177,7 @@ export function backupStatus() {
     lastUploadAt: lastUploadAt ? new Date(lastUploadAt).toISOString() : null,
     minIntervalMinutes: MIN_GAP_MS / 60_000,
     scheduledIn: backupTimer ? "soon" : null,
+    dueAt: backupTimer ? new Date(backupDueAt).toISOString() : null,
   };
 }
 
