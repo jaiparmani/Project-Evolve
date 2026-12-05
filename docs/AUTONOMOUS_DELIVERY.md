@@ -88,9 +88,41 @@ it is never committed.
   `delay = random(0, min(max, initial × multiplier^attempt))`. Defaults are 30 s, ×2, 15 min cap, 4 attempts.
   Long waits, or an open breaker or quota reset, become a durable `retry_schedule` row. The
   scheduler wakes for it, and it survives restarts.
-- **Correctable** (compile, test, missing tests, review): a targeted correction strategy goes to the
-  Engineer with the error output. If the same error comes back twice, the strategy changes.
+- **Correctable** (compile, test, missing tests, runtime, review): a targeted correction strategy goes to the
+  Engineer with the error output, including the error the app itself logged (a crashed test file,
+  a page that answered 500).
 - **Non-retryable** (auth, invalid request, refused paths): stop.
+
+### Recovery loop
+
+A failed attempt does not fail the iteration. The engine keeps going until the milestone is
+delivered, reduced to a smaller useful milestone, or truly blocked:
+
+1. **Correct.** The Engineer gets the exact failure and a strategy for its class.
+2. **Escalate.** When the same failure comes back twice (same code and first line, ignoring line
+   numbers), or after 3 rejected review rounds, the **Recovery agent** (`src/agents/recovery.ts`)
+   reads the attempt history and the actual source of the files involved. It returns a diagnosis and
+   a different approach, which the next attempt must follow (state `RECOVERY`).
+3. **Reduce scope.** After 5 engineering attempts in a run, the Recovery agent reduces the milestone,
+   once, to its smallest part that is still useful (real code and data, tested). The rest becomes the
+   next milestone, with its acceptance criteria (state `SCOPE_REDUCED`). The reduced milestone gets
+   fresh attempts.
+4. **Block.** When the corrections run out after all of that, the iteration ends `ITERATION_BLOCKED`
+   (status `BLOCKED`). The milestone and feature are blocked with the evidence: attempts, last error,
+   diagnosis, and how to unblock. Budget exhaustion is never reported as a block: it checkpoints the
+   partial work and resumes on the next eligible run.
+
+The recovery agent's requests are ordinary budgeted `analyse` calls (at most 3 per run). If it
+returns nothing usable, the loop continues with the deterministic correction.
+
+### Runtime evidence
+
+Before a change can merge, the built app is started the way production runs it (`dist/server.js`,
+`BASE_PATH=/app/`). The engine then requests `/`, `/health` and every page path the milestone
+names, such as `/tools/overview/`. A new 5xx, a missing page, or an app that won't start fails the
+attempt (`runtime`). The server's own output goes to the Engineer with the failure. Paths that were
+already broken before the change don't block. Route patterns such as `/notes/:id` are not
+requested.
 
 Every attempt is recorded in `delivery_attempts` with a unique key (milestone, attempt,
 operation), so a duplicate trigger can't run the same attempt twice. A milestone that already has a
@@ -122,6 +154,11 @@ never reported as success.
 | `EVOLVE_RETRY_MAX_SECONDS` | 900 | Backoff cap |
 | `EVOLVE_RETRY_MAX_ATTEMPTS` | 4 | Transient retries |
 | `EVOLVE_MAX_CORRECTIONS` | 8 | Correction attempts per milestone per run (compile, test, review failures) |
+| `EVOLVE_SCOPE_REDUCE_AFTER` | 5 | Engineering attempts in a run before the milestone is reduced (once) |
+| `EVOLVE_MAX_REVIEW_ROUNDS` | 3 | Rejected review rounds before the Recovery agent is brought in |
+| `EVOLVE_MAX_RECOVERIES` | 3 | Recovery-agent requests per run |
+| `EVOLVE_ATTEMPTS_AFTER_REDUCE` | 4 | Fresh attempts a reduced milestone gets |
+| `EVOLVE_RUNTIME_CHECK` | on | `false` skips the runtime evidence gate |
 | `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
 | `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
