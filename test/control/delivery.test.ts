@@ -522,3 +522,14 @@ test("a correction is shown the files its error names and the files earlier atte
   assert.deepEqual(out.filesToModify, ["src/planned.ts", "src/server.ts", "src/kanban/store.ts", "test/kanbanApi.test.mjs"]);
   assert.equal(E.withContextFiles(plan, dir, [], ""), plan, "nothing extra: the plan is unchanged");
 });
+
+test("every file of the merged change is pushed, including files only an earlier attempt wrote", async () => {
+  newFeature();
+  const broken = TAGS_SRC.replace("return [...set];\n  }\n  untag", "return [...set;\n  }\n  untag");
+  // Attempt 1 writes the source (broken) and the tests; attempt 2 fixes only the source.
+  gw.reply(planReply(), implReply({ "src/tags.mjs": broken, "test/tags.test.mjs": TAGS_TEST() }), implReply({ "src/tags.mjs": TAGS_SRC }), reviewReply());
+  let pushed: string[] = [];
+  const r = await E.runDelivery("test", deps({ pushFiles: async (_dir: string, files: string[]) => { pushed = files; return { success: true }; } }));
+  assert.equal(r.status, "SUCCEEDED", r.error);
+  assert.deepEqual([...pushed].sort(), ["src/tags.mjs", "test/tags.test.mjs"]);
+});

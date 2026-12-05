@@ -607,7 +607,10 @@ async function commitAndRecord(ctx: Ctx, m: MilestoneRow, report: VerificationRe
   }
 
   // Persist the change outside this (ephemeral) machine, then gate the deploy.
-  const push = await deps.pushFiles(deps.appDir, changed).catch((e) => ({ success: false, error: (e as Error).message }));
+  // Push every file the milestone's diff touches: a correction attempt only reports the files
+  // it changed itself, but earlier attempts' files are part of the same merged change.
+  const toPush = [...new Set([...changed, ...filesInPatch(patch)])];
+  const push = await deps.pushFiles(deps.appDir, toPush).catch((e) => ({ success: false, error: (e as Error).message }));
   sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES ('delivery_deploy_pending', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .run(JSON.stringify({ sha: sha!, iterationId: ctx.id, at: new Date().toISOString(), pushed: push.success }), new Date().toISOString());
   if (deps.autoDeploy) {
@@ -637,6 +640,13 @@ export function withContextFiles<P extends { filesToModify?: string[]; filesToCr
   for (const m of (errorText ?? "").matchAll(/(?:^|[\s'"(/])((?:src|test|tests|public|lib)\/[\w./-]+\.(?:ts|tsx|mts|js|mjs|cjs|json|html|css))/gm)) add(m[1]);
   if (!extra.length) return plan;
   return { ...plan, filesToModify: [...(plan.filesToModify ?? []), ...extra.slice(0, 12)] };
+}
+
+/** App-relative paths a unified diff touches (new side), e.g. from "diff --git a/x b/x". */
+export function filesInPatch(patch: string): string[] {
+  const out = new Set<string>();
+  for (const m of patch.matchAll(/^diff --git a\/(\S+) b\/(\S+)$/gm)) out.add(m[2]);
+  return [...out];
 }
 
 const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30).replace(/-[a-z0-9]*$/, (m) => (m.length < 5 ? "" : m)).replace(/-$/, "") || "feature";
