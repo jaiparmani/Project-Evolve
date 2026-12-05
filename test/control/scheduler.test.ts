@@ -96,6 +96,19 @@ test("lock: only one holder at a time; an expired lease can be taken over", () =
   assert.equal(L.lockStatus("t").holder, "p2", "a stale holder can't release someone else's lock");
 });
 
+test("lock: a second run in the same process can neither take nor release the running one's lock", () => {
+  sqlite.prepare("DELETE FROM locks WHERE name = 'same'").run();
+  assert.ok(L.acquireLock("same", "manual:1", 60_000, "proc"));
+  assert.equal(L.acquireLock("same", "retry:abc", 60_000, "proc"), false, "a retry tick must not take over a manual run's lock");
+  L.releaseLock("same", "proc", "retry:abc");
+  assert.equal(L.lockStatus("same").iterationId, "manual:1", "nor release it");
+  assert.equal(L.lockStatus("same").held, true);
+  assert.equal(L.renewLock("same", 60_000, "proc", "retry:abc"), false);
+  assert.ok(L.renewLock("same", 60_000, "proc", "manual:1"));
+  L.releaseLock("same", "proc", "manual:1");
+  assert.equal(L.lockStatus("same").held, false);
+});
+
 test("abandoned runs are marked on boot when no live lock exists", () => {
   sqlite.prepare("INSERT INTO scheduler_runs (slot_key, trigger, status, started_at) VALUES ('x', 'schedule', 'running', ?)").run(new Date().toISOString());
   assert.equal(S.recoverAbandonedRuns(), 1);

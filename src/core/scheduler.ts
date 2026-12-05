@@ -211,7 +211,7 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
 
   sqlite.prepare("UPDATE scheduler_runs SET status = 'running' WHERE slot_key = ?").run(slot);
   const heartbeat = setInterval(() => {
-    if (!renewLock(ITERATION_LOCK, leaseMs)) log.error({ slot }, "Lost the iteration lock while running");
+    if (!renewLock(ITERATION_LOCK, leaseMs, undefined, slot)) log.error({ slot }, "Lost the iteration lock while running");
   }, 60_000);
   heartbeat.unref?.();
 
@@ -226,7 +226,7 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
     throw e;
   } finally {
     clearInterval(heartbeat);
-    releaseLock(ITERATION_LOCK);
+    releaseLock(ITERATION_LOCK, undefined, slot);
   }
 }
 
