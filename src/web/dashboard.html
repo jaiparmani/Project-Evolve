@@ -827,7 +827,13 @@
           <div class="kv-grid">
             <div class="card"><div class="card-head"><div><h2>Engine</h2><p>Scheduler and cycle limits</p></div></div><div id="cfgEngine"></div></div>
             <div class="card"><div class="card-head"><div><h2>Deployment</h2><p>Child app process status</p></div></div><div id="cfgDeploy"></div></div>
-            <div class="card"><div class="card-head"><div><h2>LLM client</h2><p>Provider statistics since boot</p></div></div><div id="cfgLlm"></div></div>
+            <div class="card"><div class="card-head"><div><h2>LLM today</h2><p>Gateway requests counted by the budget manager</p></div></div><div id="cfgLlm"></div></div>
+          </div>
+          <div class="kv-grid">
+            <div class="card"><div class="card-head"><div><h2>LLM budget</h2><p>Hard limits checked before every gateway request</p></div></div><div id="cfgBudget"></div>
+              <div class="actions" style="margin-top:12px"><button class="btn sm" type="button" data-action="breaker-close">Close breaker</button><button class="btn sm ghost" type="button" data-action="breaker-open">Stop all LLM calls for 24 h</button></div></div>
+            <div class="card"><div class="card-head"><div><h2>Scheduler</h2><p>One iteration per slot, only while enabled</p></div></div><div id="cfgScheduler"></div>
+              <div class="actions" style="margin-top:12px"><button class="btn sm" type="button" data-action="loop">Toggle schedule</button></div></div>
           </div>
           <div class="card flush">
             <div class="card-head"><div><h2>Stored settings</h2><p>Values persisted in the system_config table</p></div></div>
@@ -987,11 +993,23 @@
     }
 
     // ---------- API ----------
-    async function api(path, opts) {
-      const res = await fetch('/api' + path, opts);
+    // Changes need the admin token (EVOLVE_ADMIN_TOKEN on the server). It is
+    // asked for once and kept in this browser only.
+    function adminToken() { try { return localStorage.getItem('evolve.adminToken') || ''; } catch { return ''; } }
+    function saveAdminToken(t) { try { t ? localStorage.setItem('evolve.adminToken', t) : localStorage.removeItem('evolve.adminToken'); } catch { /* storage blocked */ } }
+    async function api(path, opts, retried) {
+      const o = Object.assign({}, opts || {});
+      const method = (o.method || 'GET').toUpperCase();
+      if (method !== 'GET' && adminToken()) o.headers = Object.assign({}, o.headers, { Authorization: 'Bearer ' + adminToken() });
+      const res = await fetch('/api' + path, o);
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+      if (res.status === 401 && !retried && data && data.code === 'admin_token_required') {
+        const t = prompt('Admin token required to make changes (EVOLVE_ADMIN_TOKEN):');
+        if (t) { saveAdminToken(t.trim()); return api(path, opts, true); }
+      }
+      if (res.status === 401 && retried) saveAdminToken('');
       if (!res.ok) {
         const err = new Error((data && data.error) || `Request failed (${res.status})`);
         err.status = res.status; throw err;
@@ -1004,6 +1022,7 @@
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
+    const put = (path, body) => api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 
     // ---------- State ----------
     const state = {
@@ -1035,7 +1054,7 @@
     const isRunning = () => !!state.status?.worker?.is_running || state.cycles.some((c) => c.status === 'running');
     function engineState() {
       if (isRunning()) return ['info', 'Cycle running'];
-      if (state.loop?.active) return ['success', 'Loop active'];
+      if (state.loop?.active) return ['success', 'Scheduled'];
       return ['neutral', 'Paused'];
     }
 
@@ -1090,7 +1109,11 @@
     }
     async function loadBoard() { const b = await get('/ideas/board'); if (b) state.board = b; renderView(); }
     async function loadUsage() { state.usage = await get('/usage', { usage: [], totals: {} }); renderUsage(); }
-    async function loadConfigs() { state.configs = (await get('/config', [])) || []; renderConfig(); }
+    async function loadConfigs() {
+      const [configs, budget, scheduler] = await Promise.all([get('/config', []), get('/budget', null), get('/scheduler', null)]);
+      state.configs = configs || []; state.budget = budget; state.scheduler = scheduler;
+      renderConfig();
+    }
     async function loadIdeaBank() { state.ideaBank = (await get('/idea-bank', [])) || []; renderView(); }
 
     // ---------- Chrome ----------
@@ -1127,8 +1150,8 @@
       const lb = $('#loopBtn');
       if (!lb.dataset.busy) {
         const on = !!state.loop?.active;
-        lb.innerHTML = `${icon(on ? 'pause' : 'play', 14)}<span>${on ? 'Pause loop' : 'Start loop'}</span>`;
-        lb.title = on ? 'Stop running cycles back-to-back' : 'Run cycles back-to-back automatically';
+        lb.innerHTML = `${icon(on ? 'pause' : 'play', 14)}<span>${on ? 'Pause schedule' : 'Run on schedule'}</span>`;
+        lb.title = on ? 'Stop scheduled iterations' : `Run one iteration every ${state.loop?.interval_minutes || 60} minutes`;
       }
       const eb = $('#evolveBtn');
       if (!eb.dataset.busy) {
@@ -1200,7 +1223,7 @@
         kpi('Live version', 'tag', `<span class="mono" style="font-size:.85em">v${esc(p.current_version || '0.0.0')}</span>`, `Updated ${ago(p.updated_at)}`) +
         kpi('Evolution cycles', 'repeat', fmtNum(total), `${rate}% successful · ${fmtNum(p.failed_cycles || 0)} failed`) +
         kpi('Engine', 'cpu', `<span class="badge ${ek}" style="font-size:13px;height:26px;padding:0 10px"><span class="dot ${ek === 'info' ? 'pulse' : ''}"></span>${el}</span>`,
-          `${today} cycles today${w.max_cycles_per_day > 0 ? ` of ${w.max_cycles_per_day} allowed` : ' · no daily limit'} · ${state.loop?.active ? 'continuous' : 'manual'}`);
+          `${today} cycles today${w.max_cycles_per_day > 0 ? ` of ${w.max_cycles_per_day} allowed` : ' · no daily limit'} · ${state.loop?.active ? `every ${state.loop.interval_minutes || 60} min${state.loop.next_run_at ? `, next at ${new Date(state.loop.next_run_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}` : 'scheduler off'}`);
 
       renderLive();
       renderChart();
@@ -1636,6 +1659,27 @@
       $('#cfgEngine').innerHTML = kvRows(Object.assign({ evolution_mode: state.mode, loop_active: !!state.loop?.active }, s.worker || {}));
       $('#cfgDeploy').innerHTML = kvRows(s.deploy);
       $('#cfgLlm').innerHTML = kvRows(s.llm);
+      const b = state.budget;
+      $('#cfgBudget').innerHTML = !b ? skelRows(2) : kvRows({
+        breaker: b.breaker.state + (b.breaker.until && b.breaker.state !== 'closed' ? ` until ${fullDate(b.breaker.until)}` : ''),
+        breaker_reason: b.breaker.reason || '—',
+        requests_today: `${b.today.calls} / ${b.policy.max_calls_per_day}`,
+        tokens_today: `${fmtNum(b.today.tokens)} / ${fmtNum(b.policy.max_tokens_per_day)}`,
+        failed_today: b.today.failed,
+        refused_today: b.today.refused,
+        tokens_this_month: `${fmtNum(b.month.tokens)} / ${fmtNum(b.policy.max_tokens_per_month)}`,
+        requests_per_iteration: b.policy.max_calls_per_iteration,
+        attempts_per_call: b.policy.max_attempts_per_call,
+        daily_limits_reset: fullDate(b.today.resets_at),
+      });
+      const sc = state.scheduler;
+      $('#cfgScheduler').innerHTML = !sc ? skelRows(2) : kvRows({
+        enabled: sc.enabled ? 'yes' : 'no',
+        interval: `${sc.interval_minutes} min`,
+        next_run: sc.next_run_at ? fullDate(sc.next_run_at) : '—',
+        lock: sc.lock && sc.lock.held ? `held by ${sc.lock.iteration_id || sc.lock.holder}` : 'free',
+        last_run: sc.recent && sc.recent[0] ? `${sc.recent[0].status}${sc.recent[0].reason ? ' — ' + sc.recent[0].reason : ''}` : '—',
+      });
       const c = state.configs;
       $('#cfgStored').innerHTML = !c ? skelRows(2) : !c.length ? empty('No stored settings', '', 'sliders') :
         `<table class="table"><thead><tr><th>Key</th><th class="cell-main">Value</th><th class="hide-sm">Updated</th></tr></thead><tbody>${
@@ -1771,16 +1815,25 @@
         if (act === 'evolve') {
           setBusy(a, true, 'Starting…');
           try { await post('/evolve'); toast('Evolution cycle started', 'success'); }
-          catch (err) { toast(err.status === 429 ? 'Daily cycle limit reached.' : err.message, 'error'); }
+          catch (err) { toast(err.message, 'error'); }
           finally { setBusy(a, false); renderChrome(); setTimeout(loadCore, 1200); }
+          return;
+        }
+        if (act === 'breaker-close' || act === 'breaker-open') {
+          const open = act === 'breaker-open';
+          if (open && !confirm('Refuse every LLM call for the next 24 hours?')) return;
+          setBusy(a, true, open ? 'Stopping…' : 'Closing…');
+          try { await post('/budget/breaker/' + (open ? 'open' : 'close'), open ? { hours: 24 } : undefined); toast(open ? 'LLM calls stopped for 24 h' : 'Breaker closed', 'success'); }
+          catch (err) { toast(err.message, 'error'); }
+          finally { setBusy(a, false); await loadConfigs(); }
           return;
         }
         if (act === 'loop') {
           const on = !!state.loop?.active;
           setBusy(a, true, on ? 'Pausing…' : 'Starting…');
-          try { const r = await post('/loop/' + (on ? 'stop' : 'start')); toast(on ? 'Evolution loop paused' : 'Evolution loop started', 'success'); void r; }
+          try { const r = await post('/loop/' + (on ? 'stop' : 'start')); toast(r.message || (on ? 'Schedule paused' : 'Schedule enabled'), 'success'); }
           catch (err) { toast(err.message, 'error'); }
-          finally { setBusy(a, false); await loadCore(); renderChrome(); }
+          finally { setBusy(a, false); await loadCore(); renderChrome(); if (view === 'config') await loadConfigs(); }
           return;
         }
         if (act === 'mode') {

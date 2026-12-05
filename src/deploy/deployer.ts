@@ -1,6 +1,7 @@
 import { config } from "../core/config.js";
 import { db, schema } from "../db/index.js";
 import { childLogger } from "../core/logger.js";
+import { childEnv } from "../core/child-env.js";
 import { nanoid } from "nanoid";
 import { exec, execSync, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
@@ -96,7 +97,7 @@ async function deployLocal(appDir: string): Promise<DeployResult> {
   }
 
   try {
-    await execAsync("npm install --ignore-scripts", { cwd: appDir, timeout: 120000 });
+    await execAsync("npm install --ignore-scripts", { cwd: appDir, timeout: 120000, env: childEnv() });
   } catch (e) {
     log.warn("npm install had issues: %s", (e as Error).message?.slice(0, 200));
   }
@@ -113,7 +114,7 @@ async function deployLocal(appDir: string): Promise<DeployResult> {
         appProcess = spawn("npx", ["serve", "-s", "-l", String(port)], {
           cwd: appDir,
           stdio: "pipe",
-          env: { ...process.env, PORT: String(port) },
+          env: childEnv({ PORT: String(port) }),
         });
       } else {
         return { status: "skipped", log: "No start script or index.html" };
@@ -122,7 +123,7 @@ async function deployLocal(appDir: string): Promise<DeployResult> {
       appProcess = spawn("npm", ["start"], {
         cwd: appDir,
         stdio: "pipe",
-        env: { ...process.env, PORT: String(port) },
+        env: childEnv({ PORT: String(port) }),
       });
     }
 

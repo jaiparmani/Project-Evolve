@@ -1,5 +1,5 @@
-import { getClient, type LLMMessage, type ModelInfo, RateLimitError } from "./openrouter.js";
-import { QuotaExhaustedError, isQuotaError, pauseForQuota, quotaPause } from "./quota.js";
+import { LLMClient, type LLMMessage, type ModelInfo } from "./openrouter.js";
+import { budgetedCall, type BudgetedResult } from "./budget.js";
 import { childLogger } from "../core/logger.js";
 import { config } from "../core/config.js";
 
@@ -12,7 +12,8 @@ export type TaskType =
   | "implement"
   | "review"
   | "classify"
-  | "summarize";
+  | "summarize"
+  | "analyse";
 
 const MODEL_PREFERENCES: Record<TaskType, string[]> = {
   observe: [
@@ -47,6 +48,10 @@ const MODEL_PREFERENCES: Record<TaskType, string[]> = {
     "google/gemma-3-27b-it:free",
     "meta-llama/llama-3.3-70b-instruct:free",
   ],
+  analyse: [
+    "qwen/qwen3-235b-a22b:free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+  ],
   summarize: [
     "google/gemma-3-12b-it:free",
     "google/gemma-3-27b-it:free",
@@ -61,8 +66,7 @@ async function getAvailableModels(): Promise<Set<string>> {
   if (cachedModels && Date.now() - lastFetch < 3600_000) {
     return new Set(cachedModels.map((m) => m.id));
   }
-  const client = getClient();
-  cachedModels = await client.listFreeModels();
+  cachedModels = await new LLMClient().listFreeModels();
   lastFetch = Date.now();
   return new Set(cachedModels.map((m) => m.id));
 }
@@ -87,95 +91,29 @@ export async function selectModel(task: TaskType): Promise<string> {
   return "openrouter/auto";
 }
 
-export interface TaskAttemptError { model: string; error: string; ms: number }
-
-/** Errors from the last chatForTask call per task, so callers can record why a step degraded. */
-export const lastTaskErrors: Partial<Record<TaskType, TaskAttemptError[]>> = {};
-
-async function recordUsage(task: TaskType, model: string, meta: { inputTokens?: number; outputTokens?: number }, ms: number) {
-  try {
-    const [{ db, schema }, { getWorkerStatus }, { nanoid }] = await Promise.all([
-      import("../db/index.js"), import("../worker/state.js"), import("nanoid"),
-    ]);
-    await db.insert(schema.modelUsage).values({
-      id: nanoid(),
-      cycleId: getWorkerStatus().currentCycleId || null,
-      agent: task,
-      model,
-      inputTokens: meta.inputTokens || 0,
-      outputTokens: meta.outputTokens || 0,
-      estimatedCost: 0,
-      durationMs: Math.round(ms),
-      createdAt: new Date().toISOString(),
-    });
-  } catch { /* usage tracking must never break a cycle */ }
-}
-
 /**
- * Which models to try for a task, in order.
- *
- * Through the LLM gateway we pin nothing: the gateway rotates keys across
- * several free providers, picks a live model for each, and salvages bad JSON.
- * Pinning a model id (as this used to) forces every OpenRouter key onto that
- * one model, and the hard-coded free models here have since been retired.
- * An empty model means "gateway decides"; each retry lands on another key.
+ * The model to ask for. Through the gateway we pin nothing unless LLM_MODEL is
+ * set: the gateway picks a live model per key. Direct to OpenRouter we use the
+ * first preferred free model that is listed. One model only: trying a list of
+ * models in turn multiplied every failure into several billed requests.
  */
-async function modelsForTask(task: TaskType): Promise<string[]> {
-  if (config.llm.provider === "gateway" && config.llm.gateway.token) {
-    return config.llm.model ? [config.llm.model, "", ""] : ["", "", ""];
-  }
+async function modelForTask(task: TaskType): Promise<string> {
+  if (config.llm.provider === "gateway" && config.llm.gateway.token) return config.llm.model || "";
+  if (config.llm.model) return config.llm.model;
   const prefs = MODEL_PREFERENCES[task] || MODEL_PREFERENCES.classify;
   const available = await getAvailableModels();
-  const models = available.size ? prefs.filter((m) => available.has(m)) : [...prefs];
-  // openrouter/free routes to whichever free model is up; openrouter/auto is paid.
-  if (!models.includes("openrouter/free")) models.push("openrouter/free");
-  return models;
+  return prefs.find((m) => available.has(m)) || "openrouter/free";
 }
 
 /**
- * Run a task against its preferred models in order. Any failure — rate limit,
- * timeout, 5xx, unparseable JSON — moves on to the next model, so one slow or
- * flaky free model no longer sinks the whole step.
+ * One logical LLM call for an agent. All limits, retries and accounting are in
+ * budget.ts; this only picks the model. Throws LLMCallError on any failure.
  */
-export async function chatForTask(
+export async function chatForTask<T = Record<string, unknown>>(
   task: TaskType,
   messages: LLMMessage[],
   opts: { maxTokens?: number; jsonMode?: boolean; timeoutMs?: number } = {}
-) {
-  const pause = quotaPause();
-  if (pause) throw new QuotaExhaustedError(`LLM quota used up until ${pause.until}: ${pause.reason}`, pause.until);
-  const models = await modelsForTask(task);
-  const client = getClient();
-  const errors: TaskAttemptError[] = [];
-  lastTaskErrors[task] = errors;
-
-  for (let i = 0; i < models.length; i++) {
-    const model = models[i];
-    const t0 = Date.now();
-    try {
-      log.info({ task, model: model || "gateway-default", attempt: i + 1, total: models.length }, "Trying model");
-      if (opts.jsonMode) {
-        const res = await client.chatJson(messages, { model, maxTokens: opts.maxTokens, timeout: opts.timeoutMs });
-        void recordUsage(task, res.meta.model || model, res.meta, Date.now() - t0);
-        return res;
-      }
-      const res = await client.chat(messages, { model, maxTokens: opts.maxTokens, timeout: opts.timeoutMs });
-      void recordUsage(task, res.model || model, res, Date.now() - t0);
-      return res;
-    } catch (err) {
-      if (isQuotaError(err)) {
-        pauseForQuota(err);
-        log.warn({ task, resetAt: err.resetAt }, "LLM quota used up — pausing until it resets");
-        throw err;
-      }
-      const e = err as Error;
-      const msg = e.name === "AbortError" ? `timed out after ${Math.round((Date.now() - t0) / 1000)}s` : e.message;
-      errors.push({ model: model || "gateway", error: msg.slice(0, 300), ms: Date.now() - t0 });
-      log.warn({ task, model, error: msg.slice(0, 200), remaining: models.length - i - 1 }, "Model failed — trying next");
-      if (err instanceof RateLimitError && i < models.length - 1) await new Promise((r) => setTimeout(r, 5000));
-    }
-  }
-
-  const summary = errors.map((e) => `${e.model}: ${e.error}`).join(" | ");
-  throw new Error(`All models failed for ${task}: ${summary}`.slice(0, 1000));
+): Promise<BudgetedResult<T>> {
+  const model = await modelForTask(task);
+  return budgetedCall<T>(task, messages, { model, maxTokens: opts.maxTokens, timeoutMs: opts.timeoutMs, jsonMode: opts.jsonMode });
 }

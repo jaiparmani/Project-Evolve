@@ -113,6 +113,8 @@ export function backupOnShutdown(): void {
 }
 
 async function backupDbNow(reason: string): Promise<void> {
+  // A DB at EVOLVE_DB_PATH (tests, scratch runs) must never be pushed over the real backup.
+  if (process.env.EVOLVE_DB_PATH) return;
   const dbFile = resolve(ROOT, DB_PATH);
   if (!existsSync(dbFile)) {
     log.warn("No DB file to back up");

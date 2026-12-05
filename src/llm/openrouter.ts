@@ -1,5 +1,4 @@
 import { config } from "../core/config.js";
-import { quotaErrorFrom } from "./quota.js";
 import { childLogger } from "../core/logger.js";
 
 const log = childLogger("llm");
@@ -62,29 +61,23 @@ function getEndpoint(): { url: string; headers: Record<string, string> } {
   throw new Error("No LLM provider configured. Set LLM_GATEWAY_TOKEN or OPENROUTER_API_KEY.");
 }
 
+/** Non-2xx reply from the LLM endpoint. The budget layer decides whether it is retryable. */
+export class LLMHttpError extends Error {
+  constructor(public status: number, public body: string) {
+    super(`LLM ${status}: ${body.slice(0, 300)}`);
+    this.name = "LLMHttpError";
+  }
+}
+
+/**
+ * Raw transport to the gateway. Exactly one HTTP request per chat() call: no
+ * retries, no model fan-out, no JSON re-asks. All of that, and every limit,
+ * lives in src/llm/budget.ts, which is the only module allowed to use this.
+ */
 export class LLMClient {
-  private requestCount = 0;
-  private totalTokens = 0;
-  private lastCallTime = 0;
-  private static readonly MIN_CALL_INTERVAL_MS = 2000;
-
-  get stats() {
-    return { requests: this.requestCount, tokens: this.totalTokens };
-  }
-
-  private async throttle() {
-    const elapsed = Date.now() - this.lastCallTime;
-    if (elapsed < LLMClient.MIN_CALL_INTERVAL_MS) {
-      await new Promise(r => setTimeout(r, LLMClient.MIN_CALL_INTERVAL_MS - elapsed));
-    }
-    this.lastCallTime = Date.now();
-  }
-
   async listFreeModels(): Promise<ModelInfo[]> {
     try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 15000);
-      const res = await fetch("https://openrouter.ai/api/v1/models", { signal: ctrl.signal }).finally(() => clearTimeout(t));
+      const res = await fetch("https://openrouter.ai/api/v1/models", { signal: AbortSignal.timeout(15000) });
       if (!res.ok) return [];
       const data = (await res.json()) as { data: ModelInfo[] };
       return data.data.filter(
@@ -100,14 +93,8 @@ export class LLMClient {
 
   async chat(
     messages: LLMMessage[],
-    opts: {
-      model?: string;
-      maxTokens?: number;
-      temperature?: number;
-      jsonMode?: boolean;
-      timeout?: number;
-    } = {}
-  ): Promise<LLMResponse> {
+    opts: { model?: string; maxTokens?: number; temperature?: number; timeout?: number; signal?: AbortSignal } = {}
+  ): Promise<LLMResponse & { cost: number | null; usageReported: boolean }> {
     const { url, headers } = getEndpoint();
     const model = opts.model || config.llm.model || "";
 
@@ -116,145 +103,29 @@ export class LLMClient {
       max_tokens: opts.maxTokens || 4096,
       temperature: opts.temperature ?? 0.7,
     };
-
     if (model) body.model = model;
-    // Disabled response_format as many free models don't support it and return 500
-    // JSON extraction from plain text is handled by extractJson()
+    // response_format is not sent: many free models reject it. extractJson() parses plain text.
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), opts.timeout || 30000);
+    const timeoutSignal = AbortSignal.timeout(opts.timeout || 30000);
+    const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
-    try {
-      await this.throttle();
-      log.debug({ url, model }, "LLM request");
-      const res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+    log.debug({ url, model }, "LLM request");
+    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+    if (!res.ok) throw new LLMHttpError(res.status, await res.text().catch(() => ""));
 
-      if (res.status === 429 || res.status >= 500) {
-        const text = await res.text();
-        // The gateway's "every key is spent until <reset_at>": retrying only burns calls.
-        const quota = quotaErrorFrom(res.status, text);
-        if (quota) throw quota;
-        const maxRetries = res.status === 429 ? 3 : 2;
-        for (let retry = 0; retry < maxRetries; retry++) {
-          // Aggressive exponential backoff: 429 starts at 15s, 500+ at 5s
-          // With jitter to avoid thundering herd
-          const baseDelay = res.status === 429 ? 15000 : 5000;
-          const jitter = Math.random() * 2000;
-          const delay = Math.min(baseDelay * Math.pow(2, retry) + jitter, 30000);
-          log.warn({ status: res.status, retry: retry + 1, maxRetries, delayMs: Math.round(delay) }, "Error, retrying with backoff");
-          await new Promise(r => setTimeout(r, delay));
-          try {
-            const retryCtrl = new AbortController();
-            const retryTimeout = setTimeout(() => retryCtrl.abort(), opts.timeout || 30000);
-            const retryRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: retryCtrl.signal }).finally(() => clearTimeout(retryTimeout));
-            if (retryRes.ok) {
-              const retryData = (await retryRes.json()) as Record<string, any>;
-              const retryChoices = retryData.choices || [];
-              if (retryChoices.length) {
-                const retryContent = retryChoices[0]?.message?.content || "";
-                const retryUsage = retryData.usage || {};
-                this.requestCount++;
-                this.totalTokens += (retryUsage.prompt_tokens || 0) + (retryUsage.completion_tokens || 0);
-                log.info({ retry: retry + 1 }, "Retry succeeded");
-                return {
-                  content: retryContent,
-                  model: retryData.model || model || "unknown",
-                  inputTokens: retryUsage.prompt_tokens || 0,
-                  outputTokens: retryUsage.completion_tokens || 0,
-                  estimatedCost: 0,
-                };
-              }
-            }
-            if (retryRes.status === 429) {
-              log.warn({ retry: retry + 1 }, "Still rate limited, backing off more");
-            }
-          } catch (retryErr) {
-            log.warn({ retry: retry + 1, error: (retryErr as Error).message }, "Retry failed");
-          }
-        }
-        if (res.status === 429) {
-          throw new RateLimitError(`Rate limited after ${maxRetries} retries: ${text.slice(0, 300)}`);
-        }
-        throw new LLMError(`LLM ${res.status} after ${maxRetries} retries: ${text.slice(0, 300)}`);
-      }
-
-      if (!res.ok) {
-        const text = await res.text();
-        throw new LLMError(`LLM ${res.status}: ${text.slice(0, 300)}`);
-      }
-
-      const data = (await res.json()) as Record<string, any>;
-      const choices = data.choices || [];
-      if (!choices.length) throw new LLMError("No choices returned");
-
-      const content = choices[0]?.message?.content || "";
-      const usage = data.usage || {};
-      this.requestCount++;
-      this.totalTokens += (usage.prompt_tokens || 0) + (usage.completion_tokens || 0);
-
-      return {
-        content,
-        model: data.model || model || "unknown",
-        inputTokens: usage.prompt_tokens || 0,
-        outputTokens: usage.completion_tokens || 0,
-        estimatedCost: 0,
-      };
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  async chatJson<T = Record<string, unknown>>(
-    messages: LLMMessage[],
-    opts: {
-      model?: string;
-      maxTokens?: number;
-      expectKey?: string;
-      maxAttempts?: number;
-      timeout?: number;
-    } = {}
-  ): Promise<{ data: T; meta: Omit<LLMResponse, "content"> }> {
-    const maxAttempts = opts.maxAttempts || 2;
-    let lastError: Error | null = null;
-    let msgs = [...messages];
-
-    for (let i = 0; i < maxAttempts; i++) {
-      const res = await this.chat(msgs, {
-        model: opts.model,
-        maxTokens: opts.maxTokens,
-        jsonMode: true,
-        timeout: opts.timeout,
-      });
-
-      try {
-        const parsed = extractJson(res.content, opts.expectKey) as T;
-        return {
-          data: parsed,
-          meta: {
-            model: res.model,
-            inputTokens: res.inputTokens,
-            outputTokens: res.outputTokens,
-            estimatedCost: res.estimatedCost,
-          },
-        };
-      } catch (e) {
-        lastError = e as Error;
-        msgs = [
-          ...messages,
-          { role: "assistant" as const, content: res.content.slice(0, 1000) },
-          {
-            role: "user" as const,
-            content: "That was not valid JSON. Reply with ONLY a JSON object, no prose or code fences.",
-          },
-        ];
-      }
-    }
-    throw lastError || new LLMError("Failed to get valid JSON");
+    const data = (await res.json()) as Record<string, any>;
+    const choices = data.choices || [];
+    if (!choices.length) throw new LLMError("No choices returned");
+    const usage = data.usage || {};
+    return {
+      content: choices[0]?.message?.content || "",
+      model: data.model || model || "unknown",
+      inputTokens: usage.prompt_tokens || 0,
+      outputTokens: usage.completion_tokens || 0,
+      estimatedCost: typeof usage.cost === "number" ? usage.cost : 0,
+      cost: typeof usage.cost === "number" ? usage.cost : null,
+      usageReported: typeof usage.prompt_tokens === "number",
+    };
   }
 }
 
@@ -272,7 +143,7 @@ export class RateLimitError extends LLMError {
   }
 }
 
-function extractJson(text: string, expectKey?: string): Record<string, unknown> {
+export function extractJson(text: string, expectKey?: string): Record<string, unknown> {
   let cleaned = text.replace(/<think>.*?<\/think>/gis, "");
   cleaned = cleaned.replace(/```(?:json)?|```/g, "");
 
@@ -324,10 +195,4 @@ function jsonSpans(text: string): string[] {
     }
   }
   return spans;
-}
-
-let _client: LLMClient | null = null;
-export function getClient(): LLMClient {
-  if (!_client) _client = new LLMClient();
-  return _client;
 }

@@ -54,16 +54,48 @@ export const config = {
   },
 
   evolution: {
-    intervalMinutes: envInt("EVOLVE_INTERVAL_MINUTES", 30),
-    // 0 (default) = no daily limit
+    // 0 (default) = no cycle-count limit; the LLM budget still caps the day.
     maxCyclesPerDay: envInt("EVOLVE_MAX_CYCLES_PER_DAY", 0),
-    loopDelaySeconds: envInt("EVOLVE_LOOP_DELAY_SECONDS", 15),
     cycleTimeoutMinutes: envInt("EVOLVE_CYCLE_TIMEOUT_MINUTES", 20),
     buildTimeoutSeconds: envInt("EVOLVE_BUILD_TIMEOUT_SECONDS", 240),
-    maxRequestsPerCycle: envInt("EVOLVE_MAX_REQUESTS_PER_CYCLE", 20),
-    maxTokensPerCycle: envInt("EVOLVE_MAX_TOKENS_PER_CYCLE", 50000),
-    dailyBudgetUsd: parseFloat(env("EVOLVE_DAILY_BUDGET_USD", "0")),
-    maxBuildRetries: envInt("EVOLVE_MAX_BUILD_RETRIES", 3),
+    maxBuildRetries: envInt("EVOLVE_MAX_BUILD_RETRIES", 2),
+  },
+
+  /**
+   * Hard LLM limits, enforced by src/llm/budget.ts before every HTTP request
+   * to the gateway (retries included). Defaults can be overridden per
+   * deployment with these env vars, or at runtime from the dashboard (stored
+   * in system_config "budget_policy").
+   */
+  budget: {
+    /** HTTP requests to the gateway per iteration (cycle). */
+    maxCallsPerIteration: envInt("EVOLVE_MAX_REQUESTS_PER_CYCLE", 6),
+    maxTokensPerIteration: envInt("EVOLVE_MAX_TOKENS_PER_CYCLE", 60_000),
+    /** HTTP attempts for one logical call: 1 = never retry, 2 = one retry on 5xx/network/bad JSON. */
+    maxAttemptsPerCall: envInt("EVOLVE_MAX_ATTEMPTS_PER_CALL", 2),
+    maxCallsPerDay: envInt("EVOLVE_MAX_CALLS_PER_DAY", 60),
+    maxTokensPerDay: envInt("EVOLVE_MAX_TOKENS_PER_DAY", 400_000),
+    maxTokensPerMonth: envInt("EVOLVE_MAX_TOKENS_PER_MONTH", 8_000_000),
+    /** 0 = no spend limit (free models report no cost). */
+    maxUsdPerDay: parseFloat(env("EVOLVE_DAILY_BUDGET_USD", "0")),
+    /** Consecutive failed requests that open the circuit breaker. */
+    breakerFailureThreshold: envInt("EVOLVE_BREAKER_FAILURES", 3),
+    breakerCooldownMinutes: envInt("EVOLVE_BREAKER_COOLDOWN_MINUTES", 30),
+    breakerMaxCooldownMinutes: envInt("EVOLVE_BREAKER_MAX_COOLDOWN_MINUTES", 360),
+  },
+
+  scheduler: {
+    /** Minutes between scheduled iterations once the scheduler is enabled (it starts disabled). */
+    intervalMinutes: envInt("EVOLVE_SCHEDULER_INTERVAL_MINUTES", 60),
+    /** Lock lease; a heartbeat renews it while an iteration runs. */
+    leaseMinutes: envInt("EVOLVE_LOCK_LEASE_MINUTES", 10),
+  },
+
+  security: {
+    /** Required (Bearer token) for every non-GET /api request. Unset in production = mutations refused. */
+    adminToken: env("EVOLVE_ADMIN_TOKEN", ""),
+    /** Comma-separated origins allowed to call the API cross-origin. Empty = same-origin only. */
+    corsOrigins: env("EVOLVE_CORS_ORIGINS", ""),
   },
 
   server: {

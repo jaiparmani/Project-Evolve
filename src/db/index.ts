@@ -1,24 +1,32 @@
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { existsSync, mkdirSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname } from "path";
 import * as schema from "./schema.js";
 import { restoreDb } from "./persist.js";
-
-const dbPath = resolve(process.cwd(), "data", "evolve.db");
+import { BASE_SQL, PHASE1_SQL, applySql } from "./sql.js";
+import { dbPath, dbPathOverridden } from "./path.js";
 
 if (!existsSync(dirname(dbPath))) {
   mkdirSync(dirname(dbPath), { recursive: true });
 }
 
-restoreDb();
+if (!dbPathOverridden) restoreDb();
 
-const sqlite = new Database(dbPath);
+export const sqlite: Database.Database = new Database(dbPath);
 sqlite.pragma("journal_mode = WAL");
 sqlite.pragma("foreign_keys = ON");
+sqlite.pragma("busy_timeout = 5000");
 
-// Lightweight runtime migration: the DB file is restored from git at boot,
-// so columns added after it was created have to be added here.
+// Idempotent schema: the DB file is restored from git at boot, so tables and
+// columns added after it was created have to be created here.
+try {
+  applySql(sqlite, BASE_SQL);
+  applySql(sqlite, PHASE1_SQL);
+} catch (e) {
+  console.warn("schema bootstrap failed:", (e as Error).message);
+}
+
 const IDEA_COLUMNS: Record<string, string> = {
   source: "TEXT DEFAULT 'system'",
   analysis: "TEXT",

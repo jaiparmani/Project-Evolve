@@ -1,6 +1,7 @@
 import { chatForTask } from "../llm/router.js";
-import { rethrowIfQuota } from "../llm/quota.js";
+import { rethrowIfLLMStop } from "../llm/budget.js";
 import { childLogger } from "../core/logger.js";
+import { childEnv } from "../core/child-env.js";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { existsSync, readFileSync } from "fs";
@@ -9,9 +10,17 @@ import { resolve } from "path";
 const execAsync = promisify(exec);
 const log = childLogger("critic");
 
-interface CheckResult {
+export interface CheckResult {
   passed: boolean;
   output: string;
+  /** False when the check does not apply (no tsconfig, no build/test script). */
+  ran?: boolean;
+}
+
+export interface Checks {
+  typescriptCheck: CheckResult;
+  buildCheck: CheckResult;
+  testCheck: CheckResult;
 }
 
 interface CodeReview {
@@ -29,72 +38,127 @@ interface CodeReview {
   }>;
 }
 
-interface EvaluationResult {
-  typescriptCheck: CheckResult;
-  buildCheck: CheckResult;
-  testCheck: CheckResult;
+export interface EvaluationResult extends Checks {
   codeReview: CodeReview;
   overallPassed: boolean;
   rejectionReason?: string;
+  /** Deterministic gates that blocked the change. */
+  blockingFailures: string[];
+  /** Checks that failed before the change too; reported but not blocking. */
+  preExistingFailures: string[];
+  reviewSkipped: boolean;
 }
 
 async function runCommand(cmd: string, cwd: string): Promise<CheckResult> {
   try {
-    const { stdout, stderr } = await execAsync(cmd, { cwd, timeout: 60000 });
-    return { passed: true, output: (stdout || stderr || "").slice(-2000) };
+    const { stdout, stderr } = await execAsync(cmd, { cwd, timeout: 120000, env: childEnv({ CI: "true" }) });
+    return { passed: true, ran: true, output: (stdout || stderr || "").slice(-2000) };
   } catch (e: unknown) {
     const err = e as { stdout?: string; stderr?: string; message?: string };
     return {
       passed: false,
+      ran: true,
       output: (err.stdout || err.stderr || err.message || "Command failed").slice(-2000),
     };
   }
 }
 
+/** Type-check, build and test the app in workDir. No LLM involved. */
+export async function runChecks(workDir: string): Promise<Checks> {
+  const hasPackageJson = existsSync(resolve(workDir, "package.json"));
+  const hasTsConfig = existsSync(resolve(workDir, "tsconfig.json"));
+  let pkg: { scripts?: Record<string, string> } = {};
+  if (hasPackageJson) {
+    try { pkg = JSON.parse(readFileSync(resolve(workDir, "package.json"), "utf-8")); } catch {
+      return {
+        typescriptCheck: { passed: false, ran: true, output: "package.json is not valid JSON" },
+        buildCheck: { passed: false, ran: true, output: "package.json is not valid JSON" },
+        testCheck: { passed: false, ran: true, output: "package.json is not valid JSON" },
+      };
+    }
+    // Dependencies for tsc/build/tests. --ignore-scripts: no install hooks from agent-written package.json.
+    await runCommand("npm install --ignore-scripts --no-audit --no-fund 2>&1 || true", workDir);
+  }
+
+  let typescriptCheck: CheckResult = { passed: true, ran: false, output: "No TypeScript config found" };
+  if (hasTsConfig) {
+    typescriptCheck = await runCommand("npx tsc --noEmit 2>&1 || true", workDir);
+    typescriptCheck.passed = !typescriptCheck.output.includes("error TS");
+  }
+
+  let buildCheck: CheckResult = { passed: true, ran: false, output: "No build script" };
+  if (pkg.scripts?.build) buildCheck = await runCommand("npm run build 2>&1", workDir);
+
+  let testCheck: CheckResult = { passed: true, ran: false, output: "No test script defined" };
+  if (pkg.scripts?.test && pkg.scripts.test !== "echo \"Error: no test specified\" && exit 1") {
+    testCheck = await runCommand("npm test 2>&1", workDir);
+  }
+
+  return { typescriptCheck, buildCheck, testCheck };
+}
+
+const CHECK_LABELS: Array<[keyof Checks, string]> = [
+  ["typescriptCheck", "TypeScript check"],
+  ["buildCheck", "Build"],
+  ["testCheck", "Tests"],
+];
+
+/**
+ * Which failed checks block the change. A check that also failed on the
+ * untouched code (baseline) is pre-existing: it's reported but doesn't block,
+ * otherwise one old failure would reject every future change. Without a
+ * baseline every failure blocks.
+ */
+export function classifyChecks(checks: Checks, baseline?: Checks | null): { blocking: string[]; preExisting: string[] } {
+  const blocking: string[] = [];
+  const preExisting: string[] = [];
+  for (const [key, label] of CHECK_LABELS) {
+    if (checks[key].passed) continue;
+    if (baseline && baseline[key].ran !== false && !baseline[key].passed) preExisting.push(`${label} (already failing before this change)`);
+    else blocking.push(`${label} failed`);
+  }
+  return { blocking, preExisting };
+}
+
 export async function evaluate(
   workDir: string,
-  changes: { filesChanged: string[]; log: string },
+  changes: { filesChanged: string[]; log: string; rejectedPaths?: string[] },
   idea: { title: string; description: string },
-  plan?: { filesToCreate?: string[]; acceptanceCriteria?: string[] }
+  plan?: { filesToCreate?: string[]; acceptanceCriteria?: string[] },
+  baseline?: Checks | null
 ): Promise<EvaluationResult> {
   log.info({ workDir, files: changes.filesChanged.length }, "Starting evaluation");
 
-  const hasPackageJson = existsSync(resolve(workDir, "package.json"));
-  const hasTsConfig = existsSync(resolve(workDir, "tsconfig.json"));
+  const checks = await runChecks(workDir);
+  const { typescriptCheck: tsCheck, buildCheck, testCheck } = checks;
+  const { blocking, preExisting } = classifyChecks(checks, baseline);
+  if (changes.rejectedPaths?.length) blocking.push(`Tried to write outside the app directory: ${changes.rejectedPaths.join(", ")}`);
 
-  // 1. TypeScript check
-  let tsCheck: CheckResult = { passed: true, output: "No TypeScript config found" };
-  if (hasTsConfig) {
-    if (hasPackageJson) {
-      await runCommand("npm install --ignore-scripts 2>&1 || true", workDir);
-    }
-    tsCheck = await runCommand("npx tsc --noEmit 2>&1 || true", workDir);
-    tsCheck.passed = !tsCheck.output.includes("error TS");
+  // Deterministic goal check: files the plan said to create must exist.
+  const planned = (plan?.filesToCreate || []).filter(Boolean);
+  const missingFiles = planned.filter((f) => !changes.filesChanged.includes(f) && !existsSync(resolve(workDir, f)));
+  const acceptance = (plan?.acceptanceCriteria || []).filter(Boolean);
+
+  // Gates failed: reject without spending an LLM review. The failure output is
+  // the feedback for a repair attempt.
+  if (blocking.length) {
+    const details = CHECK_LABELS
+      .filter(([k]) => !checks[k].passed)
+      .map(([k, label]) => `${label} output:\n${checks[k].output.slice(-800)}`)
+      .join("\n\n");
+    const rejectionReason = blocking.join("; ");
+    log.info({ blocking, preExisting }, "Deterministic gates failed — review skipped");
+    return {
+      ...checks,
+      codeReview: { approved: false, goalMet: false, goalGaps: blocking, feedback: `${rejectionReason}\n\n${details}`.slice(0, 3000), qualityScore: 0, findings: [] },
+      overallPassed: false,
+      rejectionReason,
+      blockingFailures: blocking,
+      preExistingFailures: preExisting,
+      reviewSkipped: true,
+    };
   }
 
-  // 2. Build check
-  let buildCheck: CheckResult = { passed: true, output: "No build script" };
-  if (hasPackageJson) {
-    try {
-      const pkg = JSON.parse(readFileSync(resolve(workDir, "package.json"), "utf-8"));
-      if (pkg.scripts?.build) {
-        buildCheck = await runCommand("npm run build 2>&1", workDir);
-      }
-    } catch {}
-  }
-
-  // 3. Test execution
-  let testCheck: CheckResult = { passed: true, output: "No test script defined" };
-  if (hasPackageJson) {
-    try {
-      const pkg = JSON.parse(readFileSync(resolve(workDir, "package.json"), "utf-8"));
-      if (pkg.scripts?.test && pkg.scripts.test !== "echo \"Error: no test specified\" && exit 1") {
-        testCheck = await runCommand("npm test 2>&1", workDir);
-      }
-    } catch {}
-  }
-
-  // 4. Read changed files for review
   const changedContent: string[] = [];
   for (const f of changes.filesChanged.slice(0, 5)) {
     try {
@@ -102,11 +166,6 @@ export async function evaluate(
       changedContent.push(`--- ${f} ---\n${content.slice(0, 2000)}`);
     } catch {}
   }
-
-  // Deterministic goal check: files the plan said to create must exist.
-  const planned = (plan?.filesToCreate || []).filter(Boolean);
-  const missingFiles = planned.filter((f) => !changes.filesChanged.includes(f) && !existsSync(resolve(workDir, f)));
-  const acceptance = (plan?.acceptanceCriteria || []).filter(Boolean);
 
   const prompt = `You are a code reviewer evaluating changes made by an AI developer.
 
@@ -156,28 +215,20 @@ goalMet is separate from approval: approve code that is safe, but set goalMet to
 if the change does not substantially deliver the IMPROVEMENT GOAL (for example it only
 tweaks styles when the goal asked for new pages or a restructure).
 
-IMPORTANT: Your default should be to APPROVE. Only reject for serious issues:
+No automated check that passed before this change fails now (any FAILED check above was already failing). Approve unless you find a serious issue:
 - Changes introduce a clear, specific bug (cite the exact code)
 - Changes delete working functionality without replacement
 - Changes introduce an obvious security vulnerability (cite the code)
 
 DO NOT reject for:
 - Cosmetic-only changes (they still count as progress)
-- Incomplete implementations (partial progress is fine)
 - Minor style differences or subjective preferences
 - Missing tests (adding tests is a separate improvement)
 - TypeScript not being set up yet (that's a separate gate)
 
-The goal is FORWARD PROGRESS. Any change that doesn't break the app should be approved.`;
+Set goalMet to false whenever any acceptance criterion is not met; list each one in goalGaps.`;
 
-  let codeReview: CodeReview = {
-    approved: true,
-    goalMet: true,
-    goalGaps: [],
-    feedback: "Review skipped — automated checks only",
-    qualityScore: 50,
-    findings: [],
-  };
+  let codeReview: CodeReview;
   let rejectionReason: string | undefined;
 
   try {
@@ -195,16 +246,22 @@ The goal is FORWARD PROGRESS. Any change that doesn't break the app should be ap
       qualityScore: typeof reviewData.qualityScore === "number" ? reviewData.qualityScore : 50,
       findings: Array.isArray(reviewData.findings) ? (reviewData.findings as CodeReview["findings"]) : [],
     };
-    if (reviewData.rejectionReason) {
+    if (reviewData.rejectionReason && !codeReview.approved) {
       rejectionReason = String(reviewData.rejectionReason);
     }
   } catch (e) {
-    rethrowIfQuota(e);
-    log.warn("Code review LLM call failed, using automated checks only");
-    // Without a review nobody has checked the goal, so don't claim it was met
-    // unless the plan's files are all there to show for it.
-    codeReview.goalMet = planned.length > 0 && missingFiles.length === 0;
-    if (!codeReview.goalMet) codeReview.goalGaps = ["Not verified: the reviewer could not run"];
+    rethrowIfLLMStop(e);
+    // A review that could not be read is not an approval.
+    log.warn({ error: (e as Error).message }, "Code review returned an unusable response — not approving");
+    codeReview = {
+      approved: false,
+      goalMet: false,
+      goalGaps: ["Not verified: the reviewer's response could not be read"],
+      feedback: "The reviewer's response could not be read, so the change was not approved.",
+      qualityScore: 0,
+      findings: [],
+    };
+    rejectionReason = "Reviewer response unusable";
   }
 
   // More than half the planned new files missing means the goal wasn't delivered,
@@ -215,15 +272,7 @@ The goal is FORWARD PROGRESS. Any change that doesn't break the app should be ap
   }
 
   const overallPassed = codeReview.approved;
-
-  if (!overallPassed && !rejectionReason) {
-    const reasons: string[] = [];
-    if (!tsCheck.passed) reasons.push("TypeScript errors detected");
-    if (!buildCheck.passed) reasons.push("Build failed");
-    if (!testCheck.passed) reasons.push("Tests failed");
-    if (!codeReview.approved) reasons.push(codeReview.feedback.slice(0, 200));
-    rejectionReason = reasons.join("; ");
-  }
+  if (!overallPassed && !rejectionReason) rejectionReason = codeReview.feedback.slice(0, 200) || "Reviewer rejected the change";
 
   log.info(
     {
@@ -232,6 +281,7 @@ The goal is FORWARD PROGRESS. Any change that doesn't break the app should be ap
       tsCheck: tsCheck.passed,
       buildCheck: buildCheck.passed,
       testCheck: testCheck.passed,
+      preExisting,
       reviewApproved: codeReview.approved,
       goalMet: codeReview.goalMet,
       findings: codeReview.findings.length,
@@ -240,11 +290,12 @@ The goal is FORWARD PROGRESS. Any change that doesn't break the app should be ap
   );
 
   return {
-    typescriptCheck: tsCheck,
-    buildCheck,
-    testCheck,
+    ...checks,
     codeReview,
     overallPassed,
     rejectionReason,
+    blockingFailures: [],
+    preExistingFailures: preExisting,
+    reviewSkipped: false,
   };
 }
