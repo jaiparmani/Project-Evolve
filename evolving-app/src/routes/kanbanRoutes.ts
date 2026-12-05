@@ -1,0 +1,28 @@
+import { Router } from "express";
+import { getBoard, addCard } from "../kanban/store.js";
+
+const router = Router();
+
+router.get("/", async (req, res) => {
+  try {
+    const board = await getBoard();
+    res.json(board);
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+});
+
+router.post("/", async (req, res) => {
+  const { text } = req.body ?? {};
+  if (!text) {
+    return res.status(400).json({ error: "Missing \"text\" in request body" });
+  }
+  try {
+    const board = await addCard(text);
+    res.json(board);
+  } catch (e) {
+    res.status(500).json({ error: String(e) });
+  }
+});
+
+export default router;

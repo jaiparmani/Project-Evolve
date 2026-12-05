@@ -4,6 +4,7 @@ import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import helmet from "helmet";
 import todoRoutes from "./routes/todoRoutes.js";
+import kanbanRoutes from "./routes/kanbanRoutes.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -34,6 +35,7 @@ app.get("/todos", (req: Request, res: Response) => {
 
 // API routes
 app.use("/api/todos", todoRoutes);
+app.use("/api/kanban", kanbanRoutes);
 
 // Existing visitors API (unchanged)
 app.get("/api/visitors", (req: Request, res: Response) => {
