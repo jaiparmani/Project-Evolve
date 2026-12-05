@@ -526,6 +526,25 @@ test("rootCause shows why a whole test file crashed, not just 'test failed'", as
   assert.match(r, /not ok 1 - test\/router\.test\.mjs\n  crashed while loading:\n    Error: ENOENT: no such file or directory, open '\/app\/dist\/views\/layout\.html'/);
   assert.match(r, /dist\/server\.js:21:14/);
   assert.doesNotMatch(r, /node:fs|Node\.js v22/);
+
+  const served500 = [
+    "TAP version 13",
+    "# Error: ENOENT: no such file or directory, open '/app/dist/views/tools/overview.html'",
+    "#     at Object.openSync (node:fs:560:18)",
+    "#     at Server.<anonymous> (file:///app/dist/server.js:40:9)",
+    "# Subtest: overview reachable",
+    "not ok 1 - overview reachable",
+    "  ---",
+    "  error: |-",
+    "    Overview should be reachable",
+    "    500 !== 200",
+    "  ...",
+  ].join("\n");
+  const r2 = rootCause(served500);
+  assert.match(r2, /errors the app logged during this test:\n    Error: ENOENT.*overview\.html'\n        at Server.<anonymous> \(file:\/\/\/app\/dist\/server\.js:40:9\)/);
+  assert.match(r2, /500 !== 200/);
+  // Plain diagnostics without an error are not attached.
+  assert.doesNotMatch(rootCause("# Subtest: a\nnot ok 1 - a\n  error: 'x'"), /logged/);
 });
 
 test("rootCause keeps actual vs expected and the location of a failing node test", async () => {

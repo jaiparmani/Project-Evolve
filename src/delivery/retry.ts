@@ -109,17 +109,19 @@ export function rootCause(output: string, max = 12): string {
       if (/^\s*(---|duration_ms:|type: 'test')/.test(l) || /node:internal|node_modules/.test(l)) continue;
       block.push(l);
     }
-    // A whole test file that crashed (e.g. the server threw on import) reports
-    // only "test failed"; its real error is the stderr node prints as "# ..."
-    // lines just before "# Subtest: <file>". Put that in front.
-    if (block.some((l) => /exitCode: [1-9]|error: 'test failed'/.test(l))) {
+    // node prints a test's stderr as "# ..." lines just before its
+    // "# Subtest:" line. That holds the real error when a whole file crashed
+    // (e.g. the server threw on import: only "test failed" otherwise) or when
+    // the app logged an error and answered 500. Put it in front.
+    {
+      const crashed = block.some((l) => /exitCode: [1-9]|error: 'test failed'/.test(l));
       const crash: string[] = [];
       let k = i - 1;
       if (k >= 0 && /^# Subtest:/.test(lines[k])) k--;
       for (; k >= 0 && /^#/.test(lines[k]) && !/^# Subtest:|^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(lines[k]); k--) crash.unshift(lines[k].replace(/^# ?/, ""));
       const from = crash.findIndex((l) => /Error|error TS|Cannot find/.test(l));
       const useful = (from >= 0 ? crash.slice(from) : crash).filter((l) => !/node:internal|\(node:|node_modules|^Node\.js v/.test(l)).slice(0, 12);
-      if (useful.length) block.splice(1, 0, "  crashed while loading:", ...useful.map((l) => `    ${l}`));
+      if (useful.length && (crashed || from >= 0)) block.splice(1, 0, crashed ? "  crashed while loading:" : "  errors the app logged during this test:", ...useful.map((l) => `    ${l}`));
     }
     blocks.push(block.join("\n"));
   }
