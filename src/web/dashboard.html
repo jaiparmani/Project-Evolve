@@ -170,6 +170,14 @@
 
     /* ---------- Cards & layout ---------- */
     .stack { display: flex; flex-direction: column; gap: 20px; }
+    .ask { border: 1px solid var(--border); border-radius: 14px; padding: 0; background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); width: min(420px, calc(100vw - 32px)); }
+    .ask::backdrop { background: rgba(10, 12, 16, .45); }
+    .ask form { padding: 20px; display: grid; gap: 12px; }
+    .ask h3 { margin: 0; font-size: 15px; }
+    .ask p { margin: 0; color: var(--text-2); font-size: 13.5px; line-height: 1.5; }
+    .ask .ask-err { color: var(--danger); font-size: 12.5px; }
+    .ask .ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+    .ask .btn.primary.danger { background: var(--danger); }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; box-shadow: var(--shadow-sm); min-width: 0; }
     .card.flush { padding: 0; overflow: hidden; }
     .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
@@ -998,6 +1006,43 @@
     // asked for once and kept in this browser only.
     function adminToken() { try { return localStorage.getItem('evolve.adminToken') || ''; } catch { return ''; } }
     function saveAdminToken(t) { try { t ? localStorage.setItem('evolve.adminToken', t) : localStorage.removeItem('evolve.adminToken'); } catch { /* storage blocked */ } }
+
+    // In-page replacement for prompt()/confirm(), which embedded browsers and
+    // some webviews block (they return null at once, so every change failed).
+    // Resolves to the typed text (input mode), true (confirm) or null.
+    function ask({ title, text = '', input = false, ok = 'OK', danger = false, error = '' }) {
+      const d = $('#ask'), form = d.querySelector('form'), inp = $('#askInput'), err = $('#askErr'), okBtn = $('#askOk');
+      $('#askTitle').textContent = title;
+      $('#askText').textContent = text;
+      inp.hidden = !input; inp.value = '';
+      err.hidden = !error; err.textContent = error;
+      okBtn.textContent = ok; okBtn.classList.toggle('danger', danger);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (v) => { if (done) return; done = true; cleanup(); if (d.open) d.close(); else d.removeAttribute('open'); resolve(v); };
+        const onSubmit = (e) => { e.preventDefault(); if (input && !inp.value.trim()) { inp.focus(); return; } finish(input ? inp.value.trim() : true); };
+        const onCancel = (e) => { e.preventDefault(); finish(null); };
+        const cleanup = () => { form.removeEventListener('submit', onSubmit); $('#askCancel').removeEventListener('click', onCancel); d.removeEventListener('cancel', onCancel); };
+        form.addEventListener('submit', onSubmit);
+        $('#askCancel').addEventListener('click', onCancel);
+        d.addEventListener('cancel', onCancel);
+        if (typeof d.showModal === 'function') d.showModal(); else d.setAttribute('open', '');
+        (input ? inp : okBtn).focus();
+      });
+    }
+    // One token request at a time, even when several calls get 401 together.
+    let tokenAsk = null;
+    function askAdminToken(rejected) {
+      if (!tokenAsk) {
+        tokenAsk = ask({
+          title: 'Admin token required',
+          text: 'Changes need the admin token (EVOLVE_ADMIN_TOKEN on the server). It is kept in this browser only.',
+          input: true, ok: 'Save and retry',
+          error: rejected ? 'The saved token was rejected. Enter it again.' : '',
+        }).finally(() => { tokenAsk = null; });
+      }
+      return tokenAsk;
+    }
     async function api(path, opts, retried) {
       const o = Object.assign({}, opts || {});
       const method = (o.method || 'GET').toUpperCase();
@@ -1006,11 +1051,14 @@
       const text = await res.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
-      if (res.status === 401 && !retried && data && data.code === 'admin_token_required') {
-        const t = prompt('Admin token required to make changes (EVOLVE_ADMIN_TOKEN):');
-        if (t) { saveAdminToken(t.trim()); return api(path, opts, true); }
+      if (res.status === 401 && data && data.code === 'admin_token_required' && (retried || 0) < 3) {
+        // A stored token that the server refuses is dropped and asked for again.
+        const hadToken = !!adminToken();
+        if (hadToken) saveAdminToken('');
+        const t = await askAdminToken(hadToken);
+        if (t) { saveAdminToken(t); return api(path, opts, (retried || 0) + 1); }
+        const err = new Error('Change cancelled: admin token needed'); err.status = 401; throw err;
       }
-      if (res.status === 401 && retried) saveAdminToken('');
       if (!res.ok) {
         const err = new Error((data && data.error) || `Request failed (${res.status})`);
         err.status = res.status; throw err;
@@ -1810,7 +1858,7 @@
           return;
         }
         if (act === 'deploy-now') {
-          if (isRunning() && !confirm('Deploy now? The running cycle will stop and its idea goes back to the front of the queue.')) return;
+          if (isRunning() && !(await ask({ title: 'Deploy now?', text: 'The running cycle will stop and its idea goes back to the front of the queue.', ok: 'Deploy now' }))) return;
           setBusy(a, true, 'Deploying…');
           try { const r = await post('/deploy/now'); toast(r.message || 'Deploy started', 'success'); }
           catch (err) { toast(err.message, 'error'); setBusy(a, false); }
@@ -1826,7 +1874,7 @@
         }
         if (act === 'breaker-close' || act === 'breaker-open') {
           const open = act === 'breaker-open';
-          if (open && !confirm('Refuse every LLM call for the next 24 hours?')) return;
+          if (open && !(await ask({ title: 'Stop all LLM calls?', text: 'Every LLM call will be refused for the next 24 hours.', ok: 'Stop for 24 h', danger: true }))) return;
           setBusy(a, true, open ? 'Stopping…' : 'Closing…');
           try { await post('/budget/breaker/' + (open ? 'open' : 'close'), open ? { hours: 24 } : undefined); toast(open ? 'LLM calls stopped for 24 h' : 'Breaker closed', 'success'); }
           catch (err) { toast(err.message, 'error'); }
@@ -1958,5 +2006,17 @@
     loadCore();
   })();
   </script>
+  <dialog class="ask" id="ask" aria-labelledby="askTitle">
+    <form method="dialog">
+      <h3 id="askTitle"></h3>
+      <p id="askText"></p>
+      <input class="input" id="askInput" type="password" autocomplete="off" spellcheck="false" aria-label="Admin token" hidden>
+      <div class="ask-err" id="askErr" role="alert" hidden></div>
+      <div class="ask-actions">
+        <button type="button" class="btn ghost" id="askCancel">Cancel</button>
+        <button type="submit" class="btn primary" id="askOk">OK</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
