@@ -219,7 +219,7 @@ async function runDeliveryIteration(): Promise<CycleResult> {
   } finally {
     setRunning(false);
     setCycleId(null);
-    scheduleBackup(15_000, "after delivery iteration");
+    scheduleBackup(15_000, "after delivery iteration", { urgent: true }); // at most one a day; a redeploy must not lose it
   }
 }
 
