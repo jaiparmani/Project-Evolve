@@ -28,6 +28,14 @@ try {
   console.warn("schema bootstrap failed:", (e as Error).message);
 }
 
+// version_snapshots.content_hash points at snapshot_blobs (see db/snapshots.ts).
+try {
+  const cols = new Set((sqlite.prepare("PRAGMA table_info(version_snapshots)").all() as Array<{ name: string }>).map((c) => c.name));
+  if (cols.size && !cols.has("content_hash")) sqlite.exec("ALTER TABLE version_snapshots ADD COLUMN content_hash TEXT");
+} catch (e) {
+  console.warn("version_snapshots migration failed:", (e as Error).message);
+}
+
 const IDEA_COLUMNS: Record<string, string> = {
   source: "TEXT DEFAULT 'system'",
   analysis: "TEXT",

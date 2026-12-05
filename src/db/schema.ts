@@ -208,6 +208,8 @@ export const versionSnapshots = sqliteTable("version_snapshots", {
   cycleId: text("cycle_id"),
   version: text("version").notNull(),
   filePath: text("file_path").notNull(),
+  /** Legacy full copy; empty for rows that use content_hash (see db/snapshots.ts). */
   content: text("content").notNull(),
+  contentHash: text("content_hash"),
   createdAt: text("created_at").notNull(),
 });

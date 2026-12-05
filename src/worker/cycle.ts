@@ -12,6 +12,7 @@ import { childLogger } from "../core/logger.js";
 import { runInIteration, rethrowIfLLMStop, isLLMStop, isGlobalLLMStop, iterationUsage, remainingIterationCalls } from "../llm/budget.js";
 import { nanoid } from "nanoid";
 import { enterStep, endStep, skipStep } from "../core/steps.js";
+import { saveSnapshot } from "../db/snapshots.js";
 import { parseAnalysis, isBriefComplete, contractGaps, contractFrom, type IdeaAnalysis } from "../core/idea-queue.js";
 import { readdirSync, readFileSync, statSync } from "fs";
 import { resolve, relative } from "path";
@@ -722,17 +723,8 @@ function collectFiles(dir: string, base: string): { path: string; content: strin
 }
 
 async function captureSnapshot(cycleId: string, version: string, appDir: string) {
-  const now = new Date().toISOString();
   const files = collectFiles(appDir, appDir);
   log.info({ cycleId, files: files.length }, "Capturing version snapshot");
-  for (const f of files) {
-    await db.insert(schema.versionSnapshots).values({
-      id: nanoid(),
-      cycleId,
-      version,
-      filePath: f.path,
-      content: f.content,
-      createdAt: now,
-    });
-  }
+  // Unchanged files cost nothing: contents are stored once (db/snapshots.ts).
+  saveSnapshot(cycleId, version, files);
 }

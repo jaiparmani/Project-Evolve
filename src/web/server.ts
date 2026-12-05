@@ -60,6 +60,17 @@ app.listen(config.server.port, () => {
 });
 
 async function boot() {
+  // One-time (idempotent) shrink of the DB: snapshot copies → shared blobs.
+  try {
+    const { compactSnapshots } = await import("../db/snapshots.js");
+    const r = compactSnapshots();
+    if (r.moved) {
+      log.info({ moved: r.moved, beforeMB: +(r.bytesBefore / 1e6).toFixed(1), afterMB: +(r.bytesAfter / 1e6).toFixed(1) }, "Compacted version snapshots");
+      const { scheduleBackup } = await import("../db/persist.js");
+      scheduleBackup(60_000, "after compacting snapshots");
+    }
+  } catch (e) { log.warn({ error: (e as Error).message }, "Snapshot compaction failed"); }
+
   const { lockStatus, ITERATION_LOCK } = await import("../core/lock.js");
   const { recoverAbandonedRuns, startScheduler } = await import("../core/scheduler.js");
 
