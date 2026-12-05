@@ -125,7 +125,7 @@ export function transition(iterationId: string, to: DeliveryState, detail?: unkn
   const keys = Object.keys(cols);
   sqlite.transaction(() => {
     sqlite.prepare("INSERT INTO delivery_transitions (iteration_id, from_state, to_state, detail, at) VALUES (?, ?, ?, ?, ?)")
-      .run(iterationId, from, to, detail === undefined ? null : (typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 4000), at);
+      .run(iterationId, from, to, detail === undefined ? null : (typeof detail === "string" ? detail : JSON.stringify(detail)).slice(0, 8000), at);
     sqlite.prepare(`UPDATE delivery_iterations SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`)
       .run(...keys.map((k) => { const v = cols[k]; return v === undefined ? null : typeof v === "object" && v !== null ? JSON.stringify(v) : v; }), iterationId);
   })();

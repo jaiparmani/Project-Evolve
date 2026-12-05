@@ -22,6 +22,8 @@ export interface DiffAnalysis {
   sourceFiles: string[];
   testFiles: string[];
   testCasesAdded: number;
+  /** Names of the test cases added, e.g. "known tool routes return 200". */
+  testNames?: string[];
   /** Only docs/config/style/lockfile/generated, or whitespace-only. */
   substantive: boolean;
   patch: string;
@@ -60,6 +62,7 @@ export function classifyPath(p: string): FileKind {
 
 const COMMENT = /^\s*(\/\/|\/\*|\*|\*\/|<!--|-->|#)/;
 const TEST_CASE = /\b(test|it)\s*\(\s*['"`]/g;
+const TEST_NAME = /\b(?:test|it)\s*\(\s*(['"`])((?:(?!\1).){1,200})\1/g;
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
@@ -71,6 +74,7 @@ export function analyseDiff(workDir: string, base: string): DiffAnalysis {
   // -w: whitespace-only edits disappear, so formatting churn counts as nothing.
   const patch = git(workDir, ["diff", "--cached", "-w", "--ignore-blank-lines", "--relative", "--no-color", "--no-ext-diff", base, "--", "."]);
   const files = new Map<string, FileChange>();
+  const testNames: string[] = [];
   let cur: FileChange | null = null;
   for (const line of patch.split("\n")) {
     if (line.startsWith("diff --git ")) {
@@ -85,7 +89,10 @@ export function analyseDiff(workDir: string, base: string): DiffAnalysis {
       cur.added++;
       const body = line.slice(1);
       if (body.trim() && !COMMENT.test(body)) cur.meaningfulAdded++;
-      if (cur.kind === "test") cur.testCases += (body.match(TEST_CASE) || []).length;
+      if (cur.kind === "test") {
+        cur.testCases += (body.match(TEST_CASE) || []).length;
+        for (const m of body.matchAll(TEST_NAME)) if (!m[2].includes("${")) testNames.push(m[2]);
+      }
     } else if (line.startsWith("-")) cur.removed++;
   }
   const list = [...files.values()].filter((f) => f.added + f.removed > 0);
@@ -98,6 +105,7 @@ export function analyseDiff(workDir: string, base: string): DiffAnalysis {
     sourceFiles: source.map((f) => f.path),
     testFiles: tests.map((f) => f.path),
     testCasesAdded: tests.reduce((n, f) => n + f.testCases, 0),
+    testNames,
     substantive: sourceLines >= MIN_SOURCE_LINES,
     patch,
   };
@@ -110,6 +118,16 @@ export function testCounts(output: string): { total: number; passed: number; fai
   const jest = /Tests:\s+(?:(\d+) failed, )?(\d+) passed, (\d+) total/.exec(output);
   if (jest) return { total: +jest[3], passed: +jest[2], failed: +(jest[1] || 0) };
   return null;
+}
+
+/** Whether a test of this name shows up as a result line (TAP "ok 3 - name", spec "✔ name"). */
+export function testRan(output: string, name: string): boolean {
+  const n = name.trim();
+  if (!n) return false;
+  return output.split("\n").some((l) => {
+    const t = l.trim().replace(/\s*\([\d.]+m?s\)$/, "");
+    return t.endsWith(n) && (/^(not )?ok \d+ - /.test(t) || /^[✔✖✓✗]/.test(t));
+  });
 }
 
 /** A file the browser loads: pages, and scripts outside the server's src/. */
@@ -192,11 +210,16 @@ export function verifyChange(input: {
   const after = testCounts(checks.testCheck.output);
   const before = baseline ? testCounts(baseline.testCheck.output) : null;
   const ran = checks.testCheck.ran !== false;
-  const grew = after && before ? after.total > before.total : after ? after.total > 0 : ran;
+  // A rewritten test file can keep the total flat while new tests do run, so a
+  // new test seen by name in the output counts too.
+  const names = diff.testNames ?? [];
+  const seen = names.filter((n) => testRan(checks.testCheck.output, n));
+  const grew = (after && before ? after.total > before.total : after ? after.total > 0 : ran) || seen.length > 0;
   const testsPass = ran && checks.testCheck.passed && !!grew;
+  const notRun = names.length ? ` None of the added tests ran: ${names.slice(0, 5).map((n) => `"${n}"`).join(", ")}${names.length > 5 ? "…" : ""}. Put them in a file the test script runs (${(diff.testFiles ?? []).join(", ") || "no test file"} was changed).` : "";
   out.push({ id: "tests_pass", name: "Tests execute and pass", passed: testsPass,
     detail: !ran ? "The app has no test script" : !checks.testCheck.passed ? `Tests failed:\n${rootCause(checks.testCheck.output)}`
-      : !grew ? `New tests did not run (${before?.total ?? "?"} → ${after?.total ?? "?"} tests)` : `${after?.passed ?? "all"} passed${before ? ` (was ${before.total} tests, now ${after?.total})` : ""}` });
+      : !grew ? `New tests did not run (${before?.total ?? "?"} → ${after?.total ?? "?"} tests).${notRun}` : `${after?.passed ?? "all"} passed${before ? ` (was ${before.total} tests, now ${after?.total})` : ""}${seen.length && after && before && after.total <= before.total ? `; new tests ran: ${seen.slice(0, 5).join(", ")}` : ""}` });
   if (!testsPass) fail(correctable(checks.testCheck.passed ? "missing_tests" : "tests", out[3].detail));
 
   // 5. Type check and build. Errors that already existed before the change

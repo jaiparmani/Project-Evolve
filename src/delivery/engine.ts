@@ -487,7 +487,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
       report = verifyChange({ diff, checks, baseline, plannedFiles: [...files.create, ...files.modify], goalTexts });
       failure = report.failure;
       if (!failure) {
-        transition(ctx.id, "CODE_REVIEW");
+        transition(ctx.id, "CODE_REVIEW", { results: checkResults(report.checks) });
         let review: Awaited<ReturnType<typeof reviewDelivery>> | null = null;
         let reviewTransient = 0;
         while (!review) {
@@ -505,7 +505,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
         if (reviewed) transition(ctx.id, "ACCEPTANCE_CHECK", { criteria: report.criteria });
         failure = report.failure;
       }
-      if (failure) transition(ctx.id, "VALIDATION_FAILED", { code: failure.code, checks: report.checks.filter((c) => !c.passed).map((c) => c.name) });
+      if (failure) transition(ctx.id, "VALIDATION_FAILED", { code: failure.code, checks: report.checks.filter((c) => !c.passed).map((c) => c.name), results: checkResults(report.checks) });
     }
 
     if (!failure && report) {
@@ -674,4 +674,9 @@ export function recoverDelivery(nowMs = Date.now()): number {
     }
   }
   return open.length;
+}
+
+/** Every check's outcome, short enough to keep in a transition (shown per phase on the homepage). */
+export function checkResults(checks: Array<{ name: string; passed: boolean; detail: string }>) {
+  return checks.map((c) => ({ name: c.name, passed: c.passed, detail: c.passed ? c.detail.split("\n")[0].slice(0, 100) : c.detail.slice(0, 260) }));
 }

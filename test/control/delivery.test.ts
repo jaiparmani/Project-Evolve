@@ -7,7 +7,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { setupEnv, FakeGateway, okReply, errorReply } from "./helpers.ts";
@@ -474,6 +474,30 @@ test("pre-existing type errors don't block a change; new ones do", () => {
   assert.equal(worse.failure?.code, "compile");
   assert.match(worse.failure!.message, /moveCard/);
   assert.doesNotMatch(worse.failure!.message, /TS7016/, "only the new error is reported to the engineer");
+});
+
+test("new tests count when they run by name, even if a rewrite keeps the total flat", () => {
+  const ok = (body: string) => ({ passed: true, ran: true, output: body });
+  const base = { typescriptCheck: ok(""), buildCheck: ok(""), testCheck: ok("ok 1 - old a\nok 2 - old b\n# tests 2\n# pass 2\n# fail 0") };
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["src/a.ts"], testFiles: ["test/router.test.mjs"], testCasesAdded: 1, testNames: ["known tool routes return 200"], substantive: true, patch: "+feature routing" };
+  const ranFlat = V.verifyChange({ diff, checks: { ...base, testCheck: ok("ok 1 - old a\nok 2 - known tool routes return 200\n# tests 2\n# pass 2\n# fail 0") }, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature routing"] });
+  const tp = ranFlat.checks.find((c) => c.id === "tests_pass")!;
+  assert.equal(tp.passed, true, tp.detail);
+  assert.match(tp.detail, /new tests ran: known tool routes return 200/);
+
+  const notRun = V.verifyChange({ diff, checks: base, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature routing"] });
+  assert.equal(notRun.failure?.code, "missing_tests");
+  assert.match(notRun.checks.find((c) => c.id === "tests_pass")!.detail, /None of the added tests ran: "known tool routes return 200".*test\/router\.test\.mjs/);
+
+  assert.equal(V.testRan("✔ known tool routes return 200 (3.2ms)", "known tool routes return 200"), true);
+  assert.equal(V.testRan("# Subtest: known tool routes return 200", "known tool routes return 200"), false);
+});
+
+test("analyseDiff records the names of added tests", () => {
+  writeFileSync(join(repo.app, "test", "named.test.mjs"), 'import { test } from "node:test";\ntest("adds a card", () => {});\nit(`moves ${"x"} card`, () => {});\n');
+  const d = V.analyseDiff(repo.app, git(repo.root, "rev-parse", "HEAD"));
+  assert.deepEqual(d.testNames, ["adds a card"], "template names with placeholders are skipped");
+  rmSync(join(repo.app, "test", "named.test.mjs"));
 });
 
 test("rootCause keeps actual vs expected and the location of a failing node test", async () => {

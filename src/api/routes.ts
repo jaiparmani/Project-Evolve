@@ -236,8 +236,10 @@ apiRouter.get("/delivery/current", async (_req, res) => {
   const objective = active?.objective_id ? sqlite.prepare("SELECT title, description FROM objectives WHERE id = ?").get(active.objective_id) : null;
   const pending = sqlite.prepare("SELECT value FROM system_config WHERE key = 'delivery_deploy_pending'").get() as { value: string } | undefined;
   const b = budgetStatus();
+  const detail = it ? await iterationDetail(String(it.id)) : null;
   res.json({
     iteration: it ?? null,
+    phases: detail?.phases ?? [],
     running: getRunning(),
     feature: active ? featureView(active) : null,
     objective,
@@ -311,19 +313,32 @@ apiRouter.get("/delivery/iterations", async (req, res) => {
      ORDER BY d.started_at DESC LIMIT ?`).all(limit));
 });
 
-apiRouter.get("/delivery/iterations/:id", async (req, res) => {
+/** An iteration's records and the phases built from them (what each phase did, produced and logged). */
+async function iterationDetail(id: string) {
   const { sqlite } = await import("../db/index.js");
   const { transitions } = await import("../delivery/state.js");
-  const it = sqlite.prepare("SELECT * FROM delivery_iterations WHERE id = ?").get(req.params.id) as Record<string, unknown> | undefined;
-  if (!it) return res.status(404).json({ error: "Iteration not found" });
+  const { buildPhases } = await import("../delivery/phases.js");
+  const it = sqlite.prepare("SELECT * FROM delivery_iterations WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (!it) return null;
   const parse = (v: unknown) => { try { return typeof v === "string" ? JSON.parse(v) : v; } catch { return v; } };
-  res.json({
+  const trs = transitions(id) as import("../delivery/phases.js").TransitionRow[];
+  const attempts = sqlite.prepare("SELECT attempt, operation, status, failure_class, error, root_cause, strategy, started_at, finished_at FROM delivery_attempts WHERE iteration_id = ? ORDER BY attempt").all(id) as import("../delivery/phases.js").AttemptRow[];
+  const llm = sqlite.prepare("SELECT agent, model, status, http_status, input_tokens, output_tokens, estimated_cost, duration_ms, error, created_at FROM llm_calls WHERE iteration_id = ? ORDER BY created_at").all(id) as import("../delivery/phases.js").LlmRow[];
+  const verification = parse(it.verification);
+  return {
     ...it,
-    verification: parse(it.verification),
-    transitions: transitions(req.params.id),
-    attempts: sqlite.prepare("SELECT attempt, operation, status, failure_class, error, root_cause, strategy, started_at, finished_at FROM delivery_attempts WHERE iteration_id = ? ORDER BY attempt").all(req.params.id),
-    llm: sqlite.prepare("SELECT agent, status, http_status, input_tokens, output_tokens, estimated_cost, duration_ms, created_at FROM llm_calls WHERE iteration_id = ? ORDER BY created_at").all(req.params.id),
-  });
+    verification,
+    transitions: trs,
+    attempts,
+    llm,
+    phases: buildPhases({ status: String(it.status), state: (it.state as string) ?? null, transitions: trs, attempts, llm, verification, commitSha: it.commit_sha as string | null, error: it.error as string | null }),
+  };
+}
+
+apiRouter.get("/delivery/iterations/:id", async (req, res) => {
+  const d = await iterationDetail(req.params.id);
+  if (!d) return res.status(404).json({ error: "Iteration not found" });
+  res.json(d);
 });
 
 apiRouter.get("/delivery/metrics", async (_req, res) => {

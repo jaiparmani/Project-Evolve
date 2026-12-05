@@ -174,6 +174,32 @@
     .dl-now .k { font-size: 12px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 4px; }
     .dl-now .v { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
     .dl-title { font-size: 17px; font-weight: 600; margin: 2px 0 4px; }
+    .phases { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
+    .phases-head { display: flex; justify-content: space-between; align-items: baseline; margin-top: 18px; }
+    .phases-head h3 { margin: 0; font-size: 14px; }
+    .ph { min-width: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+    .ph > summary { list-style: none; display: flex; gap: 10px; align-items: center; padding: 10px 14px; cursor: pointer; min-width: 0; }
+    .ph > summary::-webkit-details-marker { display: none; }
+    .ph > summary:hover { background: var(--surface-2); border-radius: 12px; }
+    .ph-dot { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: var(--surface-3); }
+    .ph.done .ph-dot { background: var(--success); }
+    .ph.failed .ph-dot { background: var(--danger); }
+    .ph.running .ph-dot { background: var(--info); }
+    .ph.pending .ph-dot { background: var(--warning); }
+    .ph-main { min-width: 0; flex: 1; }
+    .ph-name { font-weight: 500; font-size: 13.5px; }
+    .ph-sum { color: var(--text-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ph-meta { flex: none; color: var(--text-3); font-size: 12px; text-align: right; }
+    .ph-chev { flex: none; color: var(--text-3); transition: transform .15s; }
+    .ph[open] .ph-chev { transform: rotate(180deg); }
+    .ph-body { padding: 2px 14px 14px 46px; display: grid; gap: 10px; }
+    .ph-body h4 { margin: 0 0 4px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); font-weight: 600; }
+    .ph-out, .ph-log { margin: 0; max-height: 280px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--surface-2); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ph-log div { display: grid; grid-template-columns: 70px 1fr; gap: 8px; }
+    .ph-log span { color: var(--text-3); }
+    .ph-log .warn { color: var(--warning); }
+    .ph-log .error { color: var(--danger); }
+    @media (max-width: 640px) { .ph-body { padding-left: 14px; } .ph-meta .agent { display: none; } }
     .ms-list { display: grid; gap: 8px; }
     .ms { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); text-align: left; width: 100%; color: inherit; font: inherit; cursor: pointer; }
     .ms:hover { background: var(--surface-2); }
@@ -965,6 +991,7 @@
       repeat: '<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
       cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
       activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+      chevron: '<path d="m6 9 6 6 6-6"/>',
       down: '<path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
       up: '<path d="M12 20V8"/><path d="m7 13 5-5 5 5"/><path d="M5 4h14"/>',
       dollar: '<path d="M12 2v20M17 5.5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
@@ -1154,7 +1181,7 @@
     let loading = false;
     let refreshTimer = null;
 
-    const isRunning = () => !!state.status?.worker?.is_running || state.cycles.some((c) => c.status === 'running');
+    const isRunning = () => !!state.status?.worker?.is_running || state.cycles.some((c) => c.status === 'running') || LIVE_D.has(state.delivery?.current?.iteration?.status);
     function engineState() {
       if (isRunning()) return ['info', 'Cycle running'];
       if (state.loop?.active) return ['success', 'Scheduled'];
@@ -1335,8 +1362,10 @@
       const done = (c.milestones || []).filter((m) => m.status === 'done').length;
       const cur = (c.milestones || []).find((m) => m.id === it?.milestone_id) || (c.milestones || []).find((m) => m.status !== 'done');
       const live = it && LIVE_D.has(it.status);
-      const nextRetry = c.next_retry ? `${new Date(c.next_retry.due_at).toLocaleTimeString()} (${esc(c.next_retry.failure_class)})` : '—';
+      const nr = c.nextRetry || c.next_retry;
+      const nextRetry = nr ? `${new Date(nr.due_at).toLocaleTimeString()} (${esc(nr.failure_class)})` : '—';
       const left = c.budget?.remaining?.available;
+      const dp = c.deployPending || c.deploy_pending;
       return `
         <div class="card-head"><div><h2>${live ? 'Current iteration' : 'Latest iteration'}</h2><p>${it ? `Started ${ago(it.started_at)} · ${esc(it.trigger || '')}` : 'No feature iteration has run yet'}</p></div>${it ? dbadge(it.status) : ''}</div>
         ${f ? `<div class="dl-title">${esc(f.title)}</div><p class="muted" style="margin:0 0 14px">${esc(c.objective?.title || '')}</p>` : '<p class="muted">No active feature. The next iteration selects the highest-value one.</p>'}
@@ -1348,11 +1377,43 @@
           ${compact ? '' : `<div><div class="k">Milestones</div><div class="v">${done} of ${(c.milestones || []).length} done</div></div>
           <div><div class="k">Next retry</div><div class="v">${nextRetry}</div></div>
           <div><div class="k">LLM budget left today</div><div class="v">${left ?? '—'} requests</div></div>
-          <div><div class="k">Deploy</div><div class="v">${c.deploy_pending ? `<button class="btn sm" type="button" data-action="dl-deploy">Deploy ${esc(String(c.deploy_pending.sha || '').slice(0, 7))}</button>` : 'Up to date'}</div></div>`}
+          <div><div class="k">Deploy</div><div class="v">${dp ? `<button class="btn sm" type="button" data-action="dl-deploy">Deploy ${esc(String(dp.sha || '').slice(0, 7))}</button>` : 'Up to date'}</div></div>`}
         </div>
         ${it?.error && !live ? `<p class="muted" style="margin:12px 0 0">${esc(it.error.slice(0, 240))}</p>` : ''}
+        ${phasesBlock(c)}
         ${compact ? `<div style="margin-top:12px"><a class="link" href="#delivery">Open delivery details</a></div>` : ''}`;
     }
+
+    // Phases of the latest iteration: what each did, its output and its logs.
+    // Which ones are expanded survives the periodic refresh.
+    const phaseOpen = new Map();
+    const fmtDur = (ms) => ms == null ? '' : ms < 1000 ? '<1s' : ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+    function phasesBlock(c) {
+      const it = c.iteration;
+      const ps = c.phases || [];
+      if (!it || !ps.length) return '';
+      const lastFailed = ps.map((p) => p.status).lastIndexOf('failed');
+      const rows = ps.map((p, i) => {
+        const key = `${it.id}:${p.key}`;
+        const open = phaseOpen.has(key) ? phaseOpen.get(key) : (p.status === 'running' || (i === lastFailed && !LIVE_D.has(it.status)));
+        const ic = p.status === 'done' ? icon('check', 13) : p.status === 'failed' ? icon('x', 13) : p.status === 'running' ? '<span class="dot pulse" style="background:#fff"></span>' : icon('repeat', 12);
+        const logs = (p.logs || []).map((l) => `<div class="${esc(l.level)}"><span>${esc(new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</span>${esc(l.text)}</div>`).join('');
+        return `<details class="ph ${esc(p.status)}" data-phase="${esc(key)}"${open ? ' open' : ''}>
+          <summary>
+            <span class="ph-dot">${ic}</span>
+            <div class="ph-main"><div class="ph-name">${esc(p.name)}</div>${p.summary ? `<div class="ph-sum" title="${esc(p.summary)}">${esc(p.summary)}</div>` : ''}</div>
+            <div class="ph-meta"><span class="agent">${esc(cap(p.agent || ''))} · </span>${p.status === 'running' ? 'running ' : ''}${fmtDur(p.durationMs)}</div>
+            <span class="ph-chev">${icon('chevron', 14)}</span>
+          </summary>
+          <div class="ph-body">
+            <div><h4>Output</h4>${(p.output || []).length ? `<pre class="ph-out">${esc(p.output.join('\n'))}</pre>` : `<p class="muted" style="margin:0;font-size:12.5px">${p.status === 'running' ? 'In progress…' : 'No output recorded.'}</p>`}</div>
+            <div><h4>Logs (${(p.logs || []).length})</h4>${logs ? `<div class="ph-log">${logs}</div>` : '<p class="muted" style="margin:0;font-size:12.5px">No log lines.</p>'}</div>
+          </div>
+        </details>`;
+      }).join('');
+      return `<div class="phases-head"><h3>Phases</h3><span class="muted" style="font-size:12px">${ps.length} step${ps.length === 1 ? '' : 's'}${LIVE_D.has(it.status) ? ' · updates every 10s' : ''}</span></div><div class="phases">${rows}</div>`;
+    }
+    document.addEventListener('toggle', (e) => { const d = e.target; if (d?.dataset?.phase) phaseOpen.set(d.dataset.phase, d.open); }, true);
 
     function renderDeliveryCard() {
       const el = $('#ovDelivery');
@@ -1446,6 +1507,7 @@
       $('#drawerBody').innerHTML = `
         <div class="badges">${dbadge(it.status)}${it.commit_sha ? `<span class="tag mono">${esc(it.commit_sha.slice(0, 10))}</span>` : ''}${it.recovered ? '<span class="tag">recovered</span>' : ''}</div>
         ${it.error ? `<p>${esc(it.error)}</p>` : ''}
+        ${phasesBlock({ iteration: it, phases: it.phases })}
         <div class="dl-section">
           <h3>Verification</h3>
           ${v?.checks ? `<ul class="checks">${v.checks.map((c) => `<li><span class="${c.passed ? 'ok' : 'no'}">${icon(c.passed ? 'check' : 'x', 15)}</span><div><div>${esc(c.name)}</div><div class="d">${esc(c.detail)}</div></div></li>`).join('')}</ul>` : '<p class="muted">Not verified (the iteration stopped before testing).</p>'}
