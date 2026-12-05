@@ -1,6 +1,8 @@
 import { exec, execSync } from "child_process";
 import { promisify } from "util";
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, readFileSync, statSync, writeFileSync, renameSync, unlinkSync } from "fs";
+import { gzipSync, gunzipSync } from "zlib";
+import { createHash } from "crypto";
 import { resolve } from "path";
 import { childLogger } from "../core/logger.js";
 
@@ -8,6 +10,8 @@ const execAsync = promisify(exec);
 const log = childLogger("db-persist");
 const ROOT = resolve(process.cwd());
 const DB_PATH = "data/evolve.db";
+/** The backup is gzip-compressed (~7x smaller). The old uncompressed file is only a fallback for restore. */
+const BACKUP_PATH = "data/evolve.db.gz";
 
 function gitSync(cmd: string): string {
   try {
@@ -52,11 +56,28 @@ export function restoreDb(): void {
   const dbFullPath = resolve(ROOT, DB_PATH);
   const localSize = fileSize(dbFullPath);
 
-  gitSync(`checkout origin/main -- ${DB_PATH}`);
+  // Prefer the compressed backup; fall back to the old uncompressed file.
+  const gzFullPath = resolve(ROOT, BACKUP_PATH);
+  gitSync(`checkout origin/main -- ${BACKUP_PATH}`);
+  let fromGz = false;
+  if (fileSize(gzFullPath) > 20) {
+    try {
+      const raw = gunzipSync(readFileSync(gzFullPath));
+      const tmp = dbFullPath + ".restore";
+      writeFileSync(tmp, raw);
+      for (const ext of ["-wal", "-shm"]) { try { unlinkSync(dbFullPath + ext); } catch { /* none */ } }
+      renameSync(tmp, dbFullPath);
+      fromGz = true;
+    } catch (e) {
+      log.warn({ error: (e as Error).message }, "Compressed DB backup unreadable — trying the uncompressed one");
+    }
+  }
+  if (!fromGz) gitSync(`checkout origin/main -- ${DB_PATH}`);
   const restoredSize = fileSize(dbFullPath);
+  if (fromGz) lastUploadedHash = hashFile(dbFullPath);
 
   if (restoredSize > 100) {
-    log.info({ restoredSize, previousSize: localSize }, "Restored DB from git");
+    log.info({ restoredSize, previousSize: localSize, compressed: fromGz }, "Restored DB from git");
   } else if (localSize > 0) {
     log.info({ localSize }, "Git DB was empty/missing — keeping local DB");
   } else {
@@ -75,23 +96,62 @@ async function getRepoInfo(): Promise<{ owner: string; repo: string } | null> {
 
 // ---------- Backup scheduling ----------
 // The DB lives on Render's ephemeral disk and is restored from git on every
-// boot, so anything not backed up before a restart is lost. Back up shortly
-// after user-visible changes (ideas, settings), not only after cycles, and
-// once more when Render stops the instance.
+// boot, so anything not backed up before a restart is lost. But every upload
+// is the whole file, and Render bills outbound bandwidth: uploading after
+// every change used 17+ GB in three days. So:
+//   - only changes worth keeping request a backup (cycles, idea and setting
+//     changes, quota pauses); scheduler ticks and boot counters don't;
+//   - requests are coalesced: at most one upload per EVOLVE_BACKUP_MIN_INTERVAL_MINUTES;
+//   - a pending request is flushed when Render stops the instance;
+//   - an upload is skipped when the file is unchanged since the last one;
+//   - the file is gzip-compressed.
+const MIN_GAP_MS = Math.max(1, Number(process.env.EVOLVE_BACKUP_MIN_INTERVAL_MINUTES) || 15) * 60_000;
 let backupChain: Promise<void> = Promise.resolve();
 let backupTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingReason: string | null = null;
+let lastUploadAt = 0;
+let lastUploadedHash = "";
 
-/** Run a backup, serialised so two uploads never race for the same file SHA. */
+/** Tests only: route uploads to a stub instead of GitHub. Production never sets this. */
+export const __backupTestHooks: { fetch?: typeof fetch; dbFile?: string } = {};
+
+function hashFile(path: string): string {
+  try { return createHash("sha256").update(readFileSync(path)).digest("hex"); } catch { return ""; }
+}
+
+/** Upload now if a backup is pending (deploys, shutdown). Serialised so two uploads never race. */
 export function backupDb(reason = "after evolution cycle"): Promise<void> {
   if (backupTimer) { clearTimeout(backupTimer); backupTimer = null; }
-  backupChain = backupChain.then(() => backupDbNow(reason)).catch(() => {});
+  pendingReason = pendingReason ? pendingReason : reason;
+  backupChain = backupChain.then(async () => {
+    if (!pendingReason) return;
+    const why = pendingReason;
+    pendingReason = null;
+    await backupDbNow(why);
+  }).catch(() => {});
   return backupChain;
 }
 
-/** Debounced backup for small changes: many edits within the window become one commit. */
+/**
+ * Ask for a backup of a change worth keeping. Many requests become one
+ * upload: it happens after `delayMs`, but never sooner than MIN_GAP_MS after
+ * the previous upload.
+ */
 export function scheduleBackup(delayMs = 15_000, reason = "after idea changes"): void {
-  if (backupTimer) clearTimeout(backupTimer);
-  backupTimer = setTimeout(() => { backupTimer = null; void backupDb(reason); }, delayMs);
+  pendingReason = pendingReason ?? reason;
+  if (backupTimer) return; // one is already scheduled; it will include this change
+  const wait = Math.max(delayMs, lastUploadAt + MIN_GAP_MS - Date.now());
+  backupTimer = setTimeout(() => { backupTimer = null; void backupDb(pendingReason || reason); }, wait);
+  backupTimer.unref?.();
+}
+
+export function backupStatus() {
+  return {
+    pending: pendingReason,
+    lastUploadAt: lastUploadAt ? new Date(lastUploadAt).toISOString() : null,
+    minIntervalMinutes: MIN_GAP_MS / 60_000,
+    scheduledIn: backupTimer ? "soon" : null,
+  };
 }
 
 let shutdownHooked = false;
@@ -105,7 +165,8 @@ export function backupOnShutdown(): void {
     stopping = true;
     log.info({ signal }, "Shutting down — saving DB first");
     const timeout = new Promise<void>((r) => setTimeout(r, 25_000));
-    await Promise.race([backupDb("before shutdown"), timeout]);
+    // Only uploads if a change is waiting (see scheduleBackup).
+    await Promise.race([pendingReason ? backupDb(pendingReason) : Promise.resolve(), timeout]);
     process.exit(0);
   };
   process.on("SIGTERM", () => { void stop("SIGTERM"); });
@@ -114,20 +175,22 @@ export function backupOnShutdown(): void {
 
 async function backupDbNow(reason: string): Promise<void> {
   // A DB at EVOLVE_DB_PATH (tests, scratch runs) must never be pushed over the real backup.
-  if (process.env.EVOLVE_DB_PATH) return;
-  const dbFile = resolve(ROOT, DB_PATH);
+  const hooked = !!__backupTestHooks.fetch;
+  if (process.env.EVOLVE_DB_PATH && !hooked) return;
+  const doFetch = __backupTestHooks.fetch ?? fetch;
+  const dbFile = __backupTestHooks.dbFile ?? resolve(ROOT, DB_PATH);
   if (!existsSync(dbFile)) {
     log.warn("No DB file to back up");
     return;
   }
 
-  const token = process.env.GITHUB_TOKEN;
+  const token = hooked ? "test" : process.env.GITHUB_TOKEN;
   if (!token) {
     log.warn("GITHUB_TOKEN not set — skipping DB backup");
     return;
   }
 
-  const repoInfo = await getRepoInfo();
+  const repoInfo = hooked ? { owner: "test", repo: "test" } : await getRepoInfo();
   if (!repoInfo) {
     log.warn("Could not parse GitHub repo from remote URL");
     return;
@@ -147,17 +210,24 @@ async function backupDbNow(reason: string): Promise<void> {
   const { owner, repo } = repoInfo;
   log.info({ owner, repo }, "Backing up DB via GitHub API...");
 
-  const content = readFileSync(dbFile).toString("base64");
-  if (!content || content.length < 100) {
-    log.warn({ size: content.length }, "DB file appears empty/tiny — skipping backup");
+  const raw = readFileSync(dbFile);
+  if (raw.length < 100) {
+    log.warn({ size: raw.length }, "DB file appears empty/tiny — skipping backup");
     return;
   }
-  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${DB_PATH}`;
+  const hash = createHash("sha256").update(raw).digest("hex");
+  if (hash === lastUploadedHash) {
+    log.info({ reason }, "DB unchanged since the last backup — not uploading");
+    return;
+  }
+  const content = gzipSync(raw, { level: 9 }).toString("base64");
+  log.info({ rawBytes: raw.length, uploadBytes: content.length, reason }, "Uploading compressed DB backup");
+  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${BACKUP_PATH}`;
 
   try {
     // Get current file SHA (needed for updates, 422 without it)
     let sha: string | undefined;
-    const getRes = await fetch(apiUrl, {
+    const getRes = await doFetch(apiUrl, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/vnd.github.v3+json",
@@ -171,7 +241,7 @@ async function backupDbNow(reason: string): Promise<void> {
       log.info({ status: getRes.status }, "No existing DB on GitHub — will create");
     }
 
-    const putRes = await fetch(apiUrl, {
+    const putRes = await doFetch(apiUrl, {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -187,14 +257,19 @@ async function backupDbNow(reason: string): Promise<void> {
       }),
     });
 
+    lastUploadAt = Date.now(); // failed attempts also wait out the gap: no tight retry loop
     if (putRes.ok) {
+      lastUploadedHash = hash;
       log.info("DB backed up to GitHub via API successfully");
     } else {
       const errText = await putRes.text();
-      log.error({ status: putRes.status, error: errText.slice(0, 500) }, "GitHub API push failed");
+      log.error({ status: putRes.status, error: errText.slice(0, 500) }, "GitHub API push failed — will retry after the backup interval");
+      scheduleBackup(0, reason);
     }
   } catch (e) {
-    log.error({ error: (e as Error).message, stack: (e as Error).stack?.slice(0, 300) }, "DB backup failed");
+    lastUploadAt = Date.now();
+    log.error({ error: (e as Error).message, stack: (e as Error).stack?.slice(0, 300) }, "DB backup failed — will retry after the backup interval");
+    scheduleBackup(0, reason);
   }
 }
 

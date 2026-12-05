@@ -4,12 +4,13 @@ import { eq, desc, sql, count } from "drizzle-orm";
 import { getWorkerStatus, getRunning, setRunning, setCycleId } from "../worker/state.js";
 import { getOperatingMode, setOperatingMode, normaliseMode, OPERATING_MODES, MODE_INFO, kindsFor } from "../core/modes.js";
 import { getSteps } from "../core/steps.js";
+import { saveSnapshot, snapshotFiles, snapshotFile, snapshotVersions } from "../db/snapshots.js";
 import { getDeployStatus } from "../deploy/deployer.js";
 import { runCycle, cancelCycle, type UserIdea, type CycleResult } from "../worker/cycle.js";
 import { childLogger } from "../core/logger.js";
 import { evaluateRoadmap, ROADMAP } from "../core/roadmap.js";
 import { config } from "../core/config.js";
-import { backupDb } from "../db/persist.js";
+import { scheduleBackup, backupStatus } from "../db/persist.js";
 import { quotaPause, clearQuotaPause } from "../llm/quota.js";
 import { budgetStatus, recentCalls, setPolicy, closeBreaker, openBreaker, canSpend, type BudgetPolicy } from "../llm/budget.js";
 import { getSchedulerSettings, setSchedulerSettings, schedulerStatus, runIteration } from "../core/scheduler.js";
@@ -147,6 +148,7 @@ apiRouter.post("/config", async (req, res) => {
 export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<CycleResult> {
   setRunning(true);
   let claimedId: string | undefined;
+  let ranCycle = false;
   try {
     // No explicit idea: take the next eligible one from the backlog
     // (deterministic). If there is none, the strategist may refill the
@@ -186,6 +188,7 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
       projects = await db.select().from(schema.projects).limit(1);
     }
     try {
+      ranCycle = true;
       const result = await runCycle(projects[0].id, userIdea);
       const finishedId = claimedId ?? result.ideaId;
       if (finishedId) await finishIdea(finishedId, result).catch(() => {});
@@ -197,7 +200,8 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<Cyc
   } finally {
     setRunning(false);
     setCycleId(null);
-    try { await backupDb(); } catch (e) { log.warn({ error: (e as Error).message }, "DB backup failed"); }
+    // Back up only when a cycle actually ran (not for "no work" ticks); uploads are coalesced.
+    if (ranCycle) scheduleBackup(15_000, "after evolution cycle");
   }
 }
 
@@ -429,6 +433,9 @@ apiRouter.put("/mode", changeMode);
 // Old name, kept for compatibility. Old values (features, quality, …) are mapped.
 apiRouter.post("/evolution-mode", changeMode);
 
+// DB backup state (uploads are coalesced and compressed; see db/persist.ts).
+apiRouter.get("/backup", (_req, res) => { res.json(backupStatus()); });
+
 // ---------- Iteration history ----------
 apiRouter.get("/iterations", async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 200);
@@ -522,56 +529,31 @@ apiRouter.post("/snapshots/capture", async (_req, res) => {
     const now = new Date().toISOString();
     const version = proj.currentVersion || "0.0.0";
 
-    for (const f of files) {
-      await db.insert(schema.versionSnapshots).values({
-        id: nanoid(),
-        cycleId: "baseline-" + version,
-        version,
-        filePath: f.path,
-        content: f.content,
-        createdAt: now,
-      });
-    }
+    saveSnapshot("baseline-" + version, version, files, now);
     res.json({ ok: true, files: files.length, version });
   } catch (e) {
     res.status(500).json({ error: (e as Error).message });
   }
 });
 
-apiRouter.get("/snapshots", async (_req, res) => {
-  const versions = await db
-    .selectDistinct({ version: schema.versionSnapshots.version, cycleId: schema.versionSnapshots.cycleId, createdAt: schema.versionSnapshots.createdAt })
-    .from(schema.versionSnapshots)
-    .orderBy(desc(schema.versionSnapshots.createdAt));
-  res.json(versions);
+apiRouter.get("/snapshots", (_req, res) => {
+  res.json(snapshotVersions());
 });
 
-apiRouter.get("/snapshots/:cycleId", async (req, res) => {
-  const files = await db
-    .select({ filePath: schema.versionSnapshots.filePath, content: schema.versionSnapshots.content })
-    .from(schema.versionSnapshots)
-    .where(eq(schema.versionSnapshots.cycleId, req.params.cycleId));
+apiRouter.get("/snapshots/:cycleId", (req, res) => {
+  const files = snapshotFiles(req.params.cycleId);
   if (!files.length) return res.status(404).json({ error: "No snapshot found" });
   res.json(files);
 });
 
-apiRouter.get("/snapshots/:cycleId/preview", async (req, res) => {
-  const file = await db
-    .select()
-    .from(schema.versionSnapshots)
-    .where(sql`${schema.versionSnapshots.cycleId} = ${req.params.cycleId} AND ${schema.versionSnapshots.filePath} = 'index.html'`)
-    .limit(1);
-  if (!file.length) return res.status(404).type("html").send("<html><body style='background:#0a0a0a;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui'><p>No preview available for this version.</p></body></html>");
-  res.type("html").send(file[0].content);
+apiRouter.get("/snapshots/:cycleId/preview", (req, res) => {
+  const file = snapshotFile(req.params.cycleId, "index.html");
+  if (!file) return res.status(404).type("html").send("<html><body style='background:#0a0a0a;color:#888;display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui'><p>No preview available for this version.</p></body></html>");
+  res.type("html").send(file.content);
 });
 
-apiRouter.get("/snapshots/:cycleId/:filePath", async (req, res) => {
-  const filePath = req.params.filePath;
-  const file = await db
-    .select()
-    .from(schema.versionSnapshots)
-    .where(sql`${schema.versionSnapshots.cycleId} = ${req.params.cycleId} AND ${schema.versionSnapshots.filePath} = ${filePath}`)
-    .limit(1);
-  if (!file.length) return res.status(404).json({ error: "File not found in snapshot" });
-  res.json(file[0]);
+apiRouter.get("/snapshots/:cycleId/:filePath", (req, res) => {
+  const file = snapshotFile(req.params.cycleId, req.params.filePath);
+  if (!file) return res.status(404).json({ error: "File not found in snapshot" });
+  res.json(file);
 });

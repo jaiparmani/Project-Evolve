@@ -279,6 +279,12 @@ CREATE TABLE IF NOT EXISTS iteration_steps (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_iteration_steps_iteration ON iteration_steps(iteration_id);
+
+CREATE TABLE IF NOT EXISTS snapshot_blobs (
+  hash TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  size INTEGER
+);
 `;
 
 /** Run a multi-statement DDL string one statement at a time. */

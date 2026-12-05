@@ -2,6 +2,7 @@ node_modules/
 dist/
 data/
 !data/evolve.db
+!data/evolve.db.gz
 .env
 *.db-journal
 *.db-wal
