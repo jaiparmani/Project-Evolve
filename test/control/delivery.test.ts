@@ -500,6 +500,34 @@ test("analyseDiff records the names of added tests", () => {
   rmSync(join(repo.app, "test", "named.test.mjs"));
 });
 
+test("rootCause shows why a whole test file crashed, not just 'test failed'", async () => {
+  const { rootCause } = await import("../../src/delivery/retry.ts");
+  const out = [
+    "TAP version 13",
+    "# node:fs:560",
+    "#   return binding.open(",
+    "# Error: ENOENT: no such file or directory, open '/app/dist/views/layout.html'",
+    "#     at Object.openSync (node:fs:560:18)",
+    "#     at file:///app/dist/server.js:21:14",
+    "# Node.js v22.23.4",
+    "# Subtest: test/router.test.mjs",
+    "not ok 1 - test/router.test.mjs",
+    "  ---",
+    "  location: '/app/test/router.test.mjs:1:1'",
+    "  failureType: 'testCodeFailure'",
+    "  exitCode: 1",
+    "  error: 'test failed'",
+    "  ...",
+    "# Subtest: ok one",
+    "ok 2 - ok one",
+    "# tests 2",
+  ].join("\n");
+  const r = rootCause(out);
+  assert.match(r, /not ok 1 - test\/router\.test\.mjs\n  crashed while loading:\n    Error: ENOENT: no such file or directory, open '\/app\/dist\/views\/layout\.html'/);
+  assert.match(r, /dist\/server\.js:21:14/);
+  assert.doesNotMatch(r, /node:fs|Node\.js v22/);
+});
+
 test("rootCause keeps actual vs expected and the location of a failing node test", async () => {
   const { rootCause } = await import("../../src/delivery/retry.ts");
   const tap = [
