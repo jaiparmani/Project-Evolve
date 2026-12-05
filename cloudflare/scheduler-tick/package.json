@@ -1,0 +1,9 @@
+{
+  "name": "evolve-scheduler-tick",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "npx wrangler deploy",
+    "logs": "npx wrangler tail"
+  }
+}

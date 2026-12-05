@@ -219,11 +219,22 @@ apiRouter.put("/scheduler", (req, res) => {
 });
 
 /**
- * For an external cron (e.g. hourly GitHub Action or Render Cron Job) on hosts
- * that sleep. Idempotent per slot: extra calls in the same hour do nothing.
+ * For an external cron (the Cloudflare Worker in cloudflare/scheduler-tick, a
+ * GitHub Action, …) on hosts that sleep. Idempotent per slot: extra calls in
+ * the same slot do nothing. A skip or duplicate is answered straight away; an
+ * iteration that starts keeps running here and the call returns 202, so the
+ * caller never waits the 20 minutes an iteration can take.
  */
 apiRouter.post("/scheduler/tick", async (_req, res) => {
-  try { res.json(await runIteration("external")); } catch (e) { res.status(500).json({ error: (e as Error).message }); }
+  const run = runIteration("external");
+  const early = await Promise.race([
+    run.then((outcome) => ({ outcome }), (e: Error) => ({ error: e.message })),
+    new Promise<null>((r) => setTimeout(() => r(null), 3_000)),
+  ]);
+  if (early && "outcome" in early) return res.json(early.outcome);
+  if (early && "error" in early) return res.status(500).json({ error: early.error });
+  run.catch((e) => log.error({ error: (e as Error).message }, "Externally triggered iteration failed"));
+  res.status(202).json({ status: "started", message: "An iteration is running. Follow it in the dashboard or GET /api/scheduler." });
 });
 
 // ---------- Iterations ----------
