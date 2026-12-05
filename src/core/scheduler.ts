@@ -33,7 +33,12 @@ export interface RunOutcome {
   result?: RunResult;
 }
 
-export interface SchedulerSettings { enabled: boolean; intervalMinutes: number }
+export interface SchedulerSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  /** Scheduled runs per UTC day; 0 = no limit. Retries and manual runs don't count. */
+  maxRunsPerDay: number;
+}
 
 const SETTINGS_KEY = "scheduler";
 const NEXT_KEY = "scheduler_next_run_at";
@@ -48,15 +53,17 @@ function putConfig(key: string, value: string) {
 }
 
 export function getSchedulerSettings(): SchedulerSettings {
-  const fallback = { enabled: false, intervalMinutes: config.scheduler.intervalMinutes };
+  const fallback = { enabled: false, intervalMinutes: config.scheduler.intervalMinutes, maxRunsPerDay: config.evolution.maxCyclesPerDay };
   const raw = getConfig(SETTINGS_KEY);
   if (!raw) return fallback;
   try {
     const s = JSON.parse(raw) as Partial<SchedulerSettings>;
     const interval = Number(s.intervalMinutes);
+    const perDay = Number(s.maxRunsPerDay);
     return {
       enabled: s.enabled === true,
       intervalMinutes: Number.isFinite(interval) && interval >= 15 ? Math.floor(interval) : fallback.intervalMinutes,
+      maxRunsPerDay: s.maxRunsPerDay !== undefined && Number.isFinite(perDay) && perDay >= 0 ? Math.floor(perDay) : fallback.maxRunsPerDay,
     };
   } catch { return fallback; }
 }
@@ -66,8 +73,10 @@ export function setSchedulerSettings(patch: Partial<SchedulerSettings>): Schedul
   const next: SchedulerSettings = {
     enabled: typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled,
     intervalMinutes: patch.intervalMinutes !== undefined ? Math.floor(Number(patch.intervalMinutes)) : cur.intervalMinutes,
+    maxRunsPerDay: patch.maxRunsPerDay !== undefined ? Math.floor(Number(patch.maxRunsPerDay)) : cur.maxRunsPerDay,
   };
   if (!Number.isFinite(next.intervalMinutes) || next.intervalMinutes < 15) throw new Error("intervalMinutes must be at least 15");
+  if (!Number.isFinite(next.maxRunsPerDay) || next.maxRunsPerDay < 0) throw new Error("maxRunsPerDay must be 0 (no limit) or more");
   putConfig(SETTINGS_KEY, JSON.stringify(next));
   if (next.enabled) setNextRunAt(nextSlotStart(Date.now(), next.intervalMinutes));
   else sqlite.prepare("DELETE FROM system_config WHERE key = ?").run(NEXT_KEY);
@@ -146,9 +155,13 @@ async function onTimer() {
   }
 }
 
-function cyclesToday(): number {
-  const start = new Date(); start.setUTCHours(0, 0, 0, 0);
-  return (sqlite.prepare("SELECT count(*) AS n FROM evolution_cycles WHERE created_at >= ?").get(start.toISOString()) as { n: number }).n;
+/** Scheduled runs that actually started today (retries, manual runs, skips and no-work ticks excluded). */
+export function scheduledRunsToday(now = Date.now()): number {
+  const start = new Date(now); start.setUTCHours(0, 0, 0, 0);
+  return (sqlite.prepare(
+    `SELECT count(*) AS n FROM scheduler_runs WHERE started_at >= ? AND trigger != 'manual' AND slot_key NOT LIKE 'retry:%'
+       AND status NOT IN ('skipped', 'checking', 'duplicate', 'no_work')`
+  ).get(new Date(start).toISOString()) as { n: number }).n;
 }
 
 function finish(slot: string, status: string, reason: string | null, cycleId: string | null = null) {
@@ -186,8 +199,10 @@ export async function runIteration(trigger: Trigger): Promise<RunOutcome> {
   if (deployHold()) return skip("A deploy is in progress");
   const spend = canSpend();
   if (!spend.ok) return skip(`${spend.reason}${spend.until ? ` (until ${spend.until})` : ""}`);
-  const cap = config.evolution.maxCyclesPerDay;
-  if (cap > 0 && cyclesToday() >= cap) return skip(`Daily cycle limit reached (${cap})`);
+  const cap = settings.maxRunsPerDay;
+  if (trigger !== "manual" && !retry && cap > 0 && scheduledRunsToday(now) >= cap) {
+    return skip(`Daily run limit reached (${cap} scheduled run${cap === 1 ? "" : "s"} per day)`);
+  }
 
   const leaseMs = config.scheduler.leaseMinutes * 60_000;
   if (!acquireLock(ITERATION_LOCK, slot, leaseMs)) {

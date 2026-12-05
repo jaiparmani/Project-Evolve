@@ -27,13 +27,13 @@ services:
         value: 20
       # Hard LLM limits (src/llm/budget.ts). Requests = HTTP requests to the gateway.
       - key: EVOLVE_MAX_REQUESTS_PER_CYCLE
-        value: 10
+        value: 40
       - key: EVOLVE_MAX_TOKENS_PER_CYCLE
-        value: 150000
+        value: 1000000
       - key: EVOLVE_MAX_CALLS_PER_DAY
         value: 60
       - key: EVOLVE_MAX_TOKENS_PER_DAY
-        value: 400000
+        value: 1200000
       # Required for any change made through the dashboard/API in production.
       - key: EVOLVE_ADMIN_TOKEN
         sync: false

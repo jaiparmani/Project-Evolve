@@ -120,7 +120,7 @@ export function defaultDeps(): DeliveryDeps {
     now: Date.now,
     verifyAfterMerge: process.env.EVOLVE_VERIFY_AFTER_MERGE !== "false",
     autoDeploy: process.env.EVOLVE_AUTO_DEPLOY === "true",
-    iterationMs: Number(process.env.EVOLVE_ITERATION_MINUTES || 45) * 60_000,
+    iterationMs: Number(process.env.EVOLVE_ITERATION_MINUTES || 90) * 60_000,
   };
 }
 

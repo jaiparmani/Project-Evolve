@@ -1501,7 +1501,7 @@
         kpi('Live version', 'tag', `<span class="mono" style="font-size:.85em">v${esc(p.current_version || '0.0.0')}</span>`, `Updated ${ago(p.updated_at)}`) +
         kpi('Evolution cycles', 'repeat', fmtNum(total), `${rate}% successful · ${fmtNum(p.failed_cycles || 0)} failed`) +
         kpi('Engine', 'cpu', `<span class="badge ${ek}" style="font-size:13px;height:26px;padding:0 10px"><span class="dot ${ek === 'info' ? 'pulse' : ''}"></span>${el}</span>`,
-          `${today} cycles today${w.max_cycles_per_day > 0 ? ` of ${w.max_cycles_per_day} allowed` : ' · no daily limit'} · ${state.loop?.active ? `every ${state.loop.interval_minutes || 60} min${state.loop.next_run_at ? `, next at ${new Date(state.loop.next_run_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}` : 'scheduler off'}`);
+          `${today} cycles today · ${w.max_cycles_per_day > 0 ? `${w.max_cycles_per_day} scheduled run${w.max_cycles_per_day === 1 ? '' : 's'} per day` : 'no daily run limit'} · ${state.loop?.active ? `every ${state.loop.interval_minutes || 60} min${state.loop.next_run_at ? `, next at ${new Date(state.loop.next_run_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}` : 'scheduler off'}`);
 
       renderLive();
       renderChart();
@@ -1957,6 +1957,7 @@
       $('#cfgScheduler').innerHTML = !sc ? skelRows(2) : kvRows({
         enabled: sc.enabled ? 'yes' : 'no',
         interval: `${sc.interval_minutes} min`,
+        runs_per_day: sc.max_runs_per_day > 0 ? `${sc.max_runs_per_day} scheduled (retries and manual runs don't count)` : 'no limit',
         next_run: sc.next_run_at ? fullDate(sc.next_run_at) : '—',
         lock: sc.lock && sc.lock.held ? `held by ${sc.lock.iteration_id || sc.lock.holder}` : 'free',
         last_run: sc.recent && sc.recent[0] ? `${sc.recent[0].status}${sc.recent[0].reason ? ' — ' + sc.recent[0].reason : ''}` : '—',

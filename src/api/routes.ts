@@ -24,7 +24,7 @@ export const apiRouter = Router();
 apiRouter.get("/status", async (_req, res) => {
   const projects = await db.select().from(schema.projects).limit(1);
   const project = projects[0];
-  const worker = getWorkerStatus();
+  const worker = { ...getWorkerStatus(), maxCyclesPerDay: getSchedulerSettings().maxRunsPerDay };
   const deploy = getDeployStatus();
   const budget = budgetStatus();
   const llmStats = { requests: budget.today.calls, tokens: budget.today.tokens, failed: budget.today.failed, refused: budget.today.refused, breaker: budget.breaker.state };
@@ -350,11 +350,12 @@ apiRouter.post("/llm/resume", (_req, res) => { clearQuotaPause(); closeBreaker("
 apiRouter.get("/scheduler", (_req, res) => { res.json(schedulerStatus()); });
 
 apiRouter.put("/scheduler", (req, res) => {
-  const { enabled, intervalMinutes } = req.body || {};
+  const { enabled, intervalMinutes, maxRunsPerDay } = req.body || {};
   try {
     const s = setSchedulerSettings({
       enabled: typeof enabled === "boolean" ? enabled : undefined,
       intervalMinutes: intervalMinutes !== undefined ? Number(intervalMinutes) : undefined,
+      maxRunsPerDay: maxRunsPerDay !== undefined ? Number(maxRunsPerDay) : undefined,
     });
     res.json({ ok: true, ...s, status: schedulerStatus() });
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }

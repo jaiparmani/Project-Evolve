@@ -86,11 +86,13 @@ export interface BudgetPolicy {
 }
 
 const DEFAULT_AGENT_ITERATION_CAPS: Record<string, number> = {
-  plan: 2, implement: 6, review: 4, strategize: 1, observe: 1, analyse: 2,
+  // A run may spend many requests, and one phase may need several of them
+  // (e.g. several implement attempts and corrections for one milestone).
+  plan: 3, implement: 20, review: 10, strategize: 2, observe: 2, analyse: 6,
 };
 
 const DEFAULT_AGENT_CAPS: Record<string, number> = {
-  observe: 24, strategize: 12, plan: 24, implement: 36, review: 36, analyse: 20, classify: 10, summarize: 10,
+  observe: 24, strategize: 12, plan: 24, implement: 48, review: 36, analyse: 20, classify: 10, summarize: 10,
 };
 
 export function defaultPolicy(): BudgetPolicy {
@@ -115,10 +117,12 @@ export function getPolicy(): BudgetPolicy {
       if (Number.isFinite(v) && v > 0) (policy[k] as number) = Math.floor(v);
     }
     if (Number.isFinite(Number(saved.maxUsdPerDay)) && Number(saved.maxUsdPerDay) >= 0) policy.maxUsdPerDay = Number(saved.maxUsdPerDay);
-    if (saved.agentDailyCaps && typeof saved.agentDailyCaps === "object") {
-      for (const [agent, cap] of Object.entries(saved.agentDailyCaps)) {
+    for (const field of ["agentDailyCaps", "agentIterationCaps"] as const) {
+      const caps = saved[field];
+      if (!caps || typeof caps !== "object") continue;
+      for (const [agent, cap] of Object.entries(caps)) {
         const v = Number(cap);
-        if (Number.isFinite(v) && v >= 0) policy.agentDailyCaps[agent] = Math.floor(v);
+        if (Number.isFinite(v) && v >= 0) policy[field][agent] = Math.floor(v);
       }
     }
   } catch { /* ignore a corrupt saved policy: env defaults apply */ }
@@ -138,7 +142,15 @@ export function setPolicy(patch: Partial<BudgetPolicy>): BudgetPolicy {
     if (!Number.isFinite(v) || v < 0 || (k !== "maxUsdPerDay" && v === 0)) throw new Error(`Invalid value for ${k}`);
     saved[k] = v;
   }
-  if (patch.agentDailyCaps) saved.agentDailyCaps = { ...(saved.agentDailyCaps as object || {}), ...patch.agentDailyCaps };
+  for (const field of ["agentDailyCaps", "agentIterationCaps"] as const) {
+    const caps = patch[field];
+    if (!caps) continue;
+    for (const [agent, cap] of Object.entries(caps)) {
+      const v = Number(cap);
+      if (!Number.isFinite(v) || v < 0) throw new Error(`Invalid value for ${field}.${agent}`);
+    }
+    saved[field] = { ...(saved[field] as object || {}), ...caps };
+  }
   putConfig(POLICY_KEY, JSON.stringify(saved));
   return getPolicy();
 }

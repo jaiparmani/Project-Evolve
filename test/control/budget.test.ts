@@ -141,3 +141,12 @@ test("the policy can't be set to allow more than 3 attempts per call", () => {
   B.setPolicy({ maxAttemptsPerCall: 10 });
   assert.equal(B.getPolicy().maxAttemptsPerCall, 3);
 });
+
+test("per-phase iteration caps can be raised and are saved with the policy", () => {
+  const before = B.getPolicy().agentIterationCaps.implement;
+  assert.ok(before >= 10, "one phase may use several requests by default");
+  B.setPolicy({ agentIterationCaps: { implement: 25 } });
+  assert.equal(B.getPolicy().agentIterationCaps.implement, 25);
+  assert.equal(B.getPolicy().agentIterationCaps.review, B.defaultPolicy().agentIterationCaps.review, "other phases keep their caps");
+  assert.throws(() => B.setPolicy({ agentIterationCaps: { implement: -1 } }));
+});

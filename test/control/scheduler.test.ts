@@ -101,3 +101,28 @@ test("abandoned runs are marked on boot when no live lock exists", () => {
   assert.equal(S.recoverAbandonedRuns(), 1);
   assert.equal((sqlite.prepare("SELECT status FROM scheduler_runs WHERE slot_key = 'x'").get() as { status: string }).status, "abandoned");
 });
+
+test("one scheduled run per day: later slots skip, but retries and manual runs still go", async () => {
+  S.setSchedulerSettings({ enabled: true, maxRunsPerDay: 1 });
+  const now = Date.now();
+  // Today's scheduled run already happened in an earlier slot.
+  sqlite.prepare("INSERT INTO scheduler_runs (slot_key, trigger, status, started_at) VALUES ('slot:earlier', 'schedule', 'failed', ?)").run(new Date(now - 60_000).toISOString());
+  // Skips and no-work ticks never count.
+  sqlite.prepare("INSERT INTO scheduler_runs (slot_key, trigger, status, started_at) VALUES ('slot:skip', 'external', 'skipped', ?)").run(new Date(now - 50_000).toISOString());
+  assert.equal(S.scheduledRunsToday(now), 1);
+
+  const out = await S.runIteration("schedule");
+  assert.equal(out.status, "skipped");
+  assert.match(out.reason ?? "", /Daily run limit/);
+  assert.equal(runs, 0);
+
+  const manual = await S.runIteration("manual");
+  assert.equal(manual.status, "ran");
+  assert.equal(runs, 1);
+  assert.equal(S.scheduledRunsToday(), 1, "a manual run is not a scheduled run");
+
+  S.setSchedulerSettings({ maxRunsPerDay: 0 });
+  assert.equal(S.getSchedulerSettings().maxRunsPerDay, 0);
+  assert.throws(() => S.setSchedulerSettings({ maxRunsPerDay: -1 }));
+  S.setSchedulerSettings({ enabled: false, maxRunsPerDay: 1 });
+});

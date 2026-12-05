@@ -87,7 +87,7 @@ commit is never committed again.
 Each request is checked before it is sent (`src/llm/budget.ts`):
 
 - per-call attempts;
-- per-agent caps per iteration (`plan 2, implement 6, review 4, strategize 1, observe 1, analyse 2`);
+- per-agent caps per iteration (`plan 3, implement 20, review 10, strategize 2, observe 2, analyse 6`), so one phase can use many requests. Change them with `PUT /api/budget/policy {"agentIterationCaps": {...}}`;
 - per-iteration requests and tokens;
 - daily and monthly caps.
 
@@ -100,8 +100,9 @@ never reported as success.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `EVOLVE_ENGINE` | `delivery` | `legacy` restores the old idea cycle |
-| `EVOLVE_MAX_REQUESTS_PER_CYCLE` | **10** (was 6) | Requests per iteration |
-| `EVOLVE_MAX_TOKENS_PER_CYCLE` | **150000** (was 60000) | Tokens per iteration |
+| `EVOLVE_MAX_REQUESTS_PER_CYCLE` | **40** (was 6) | Requests per iteration |
+| `EVOLVE_MAX_TOKENS_PER_CYCLE` | **1000000** (was 60000) | Tokens per iteration |
+| `EVOLVE_MAX_TOKENS_PER_DAY` | 1200000 | Tokens per UTC day |
 | `EVOLVE_RETRY_INITIAL_SECONDS` | 30 | Backoff start |
 | `EVOLVE_RETRY_MULTIPLIER` | 2 | Backoff growth |
 | `EVOLVE_RETRY_MAX_SECONDS` | 900 | Backoff cap |
@@ -109,12 +110,14 @@ never reported as success.
 | `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
 | `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
-| `EVOLVE_ITERATION_MINUTES` | 45 | Wall-clock limit per iteration |
+| `EVOLVE_ITERATION_MINUTES` | 90 | Wall-clock limit per iteration |
+| `EVOLVE_MAX_CYCLES_PER_DAY` | 1 | Scheduled runs per UTC day (0 = no limit). Retries of that run and manual runs don't count. Change it live with `PUT /api/scheduler {"maxRunsPerDay": n}` |
 | `EVOLVE_AGENT_TIMEOUT_SECONDS` | 300 | Timeout for plan and review calls |
 | `EVOLVE_BUILD_TIMEOUT_SECONDS` | 600 | Timeout for each implement call |
 
-The Render service uses 10 requests and 150k tokens per iteration (`render.yaml`, and the saved
-budget policy, which overrides env values). Daily caps stay at 60 requests and 400k tokens.
+The model is one large run a day: a run may use up to 40 requests and 1M tokens, and the
+scheduler starts at most one scheduled run per UTC day. The live values are kept in the saved budget
+policy (`PUT /api/budget/policy`), which overrides env values.
 
 ## API
 
