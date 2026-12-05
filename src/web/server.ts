@@ -4,6 +4,7 @@ import compression from "compression";
 import { config } from "../core/config.js";
 import { childLogger } from "../core/logger.js";
 import { apiRouter } from "../api/routes.js";
+import { requireAdminForMutations } from "./auth.js";
 import { resolve } from "path";
 import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
@@ -13,7 +14,9 @@ const app = express();
 
 // Gzip compression — biggest single perf win, shrinks 60KB HTML to ~10KB
 app.use(compression());
-app.use(cors());
+// Same-origin only unless EVOLVE_CORS_ORIGINS lists other origins.
+const corsOrigins = config.security.corsOrigins.split(",").map((o) => o.trim()).filter(Boolean);
+if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
 app.use(express.json());
 
 app.use((_req, res, next) => {
@@ -21,7 +24,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use("/api", apiRouter);
+app.use("/api", requireAdminForMutations, apiRouter);
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
@@ -53,39 +56,52 @@ app.listen(config.server.port, () => {
   import("../db/persist.js").then(({ backupOnShutdown }) => backupOnShutdown()).catch(() => {});
   import("../deploy/update-gate.js").then(({ startUpdateGate }) => startUpdateGate()).catch(() => {});
   log.info("Control Room running at http://localhost:%d", config.server.port);
-  import("../worker/state.js").then(({ startLoop, loadEvolutionModeFromDb }) => {
-    loadEvolutionModeFromDb().then(async () => {
-      // Clean up stuck cycles from previous deploys
-      try {
-        const { db, schema } = await import("../db/index.js");
-        const { eq } = await import("drizzle-orm");
-        await db.update(schema.evolutionCycles)
-          .set({ status: "failed", phase: "failed", completedAt: new Date().toISOString(), errorMessage: "Orphaned by redeploy", lessonsLearned: "Cycle was interrupted by a server restart" } as never)
-          .where(eq(schema.evolutionCycles.status, "running"));
-        log.info("Cleaned up orphaned running cycles");
-      } catch (e) { log.warn({ error: (e as Error).message }, "Failed to clean up orphaned cycles"); }
-
-      try {
-        // Restore an AI-quota pause saved before a restart, and record the boot
-        // (count + time) so unexpected restarts show up in Configuration.
-        const { loadQuotaPause } = await import("../llm/quota.js");
-        await loadQuotaPause();
-        const { db: bootDb, schema: bootSchema } = await import("../db/index.js");
-        const nowIso = new Date().toISOString();
-        await bootDb.insert(bootSchema.systemConfig).values({ key: "boot_count", value: "1", updatedAt: nowIso })
-          .onConflictDoUpdate({ target: bootSchema.systemConfig.key, set: { value: sql`cast(${bootSchema.systemConfig.value} as integer) + 1`, updatedAt: nowIso } });
-        await bootDb.insert(bootSchema.systemConfig).values({ key: "last_boot_at", value: nowIso, updatedAt: nowIso })
-          .onConflictDoUpdate({ target: bootSchema.systemConfig.key, set: { value: nowIso, updatedAt: nowIso } });
-        const { recoverInterrupted, importRoadmap, reopenUnverifiedShipped } = await import("../core/idea-queue.js");
-        await recoverInterrupted();
-        await reopenUnverifiedShipped();
-        await importRoadmap();
-      } catch (e) { log.warn({ error: (e as Error).message }, "Failed to recover idea queue"); }
-
-      import("../api/routes.js").then(({ ensureProjectAndRunCycle }) => {
-        startLoop(ensureProjectAndRunCycle);
-        log.info("Auto-evolution loop started on boot");
-      });
-    });
-  });
+  void boot().catch((e) => log.error({ error: (e as Error).message }, "Boot sequence failed"));
 });
+
+async function boot() {
+  const { loadEvolutionModeFromDb } = await import("../worker/state.js");
+  await loadEvolutionModeFromDb();
+
+  const { lockStatus, ITERATION_LOCK } = await import("../core/lock.js");
+  const { recoverAbandonedRuns, startScheduler } = await import("../core/scheduler.js");
+
+  // Clean up cycles left "running" by a previous process, but only when no
+  // live process holds the iteration lock (another instance may be mid-cycle).
+  if (!lockStatus(ITERATION_LOCK).held) {
+    try {
+      const { db, schema } = await import("../db/index.js");
+      const { eq } = await import("drizzle-orm");
+      await db.update(schema.evolutionCycles)
+        .set({ status: "failed", phase: "failed", completedAt: new Date().toISOString(), errorMessage: "Orphaned by redeploy", lessonsLearned: "Cycle was interrupted by a server restart" } as never)
+        .where(eq(schema.evolutionCycles.status, "running"));
+      const abandoned = recoverAbandonedRuns();
+      log.info({ abandonedRuns: abandoned }, "Cleaned up orphaned running cycles");
+    } catch (e) { log.warn({ error: (e as Error).message }, "Failed to clean up orphaned cycles"); }
+  } else {
+    log.warn({ lock: lockStatus(ITERATION_LOCK) }, "Another process holds the iteration lock — leaving its cycle alone");
+  }
+
+  try {
+    // Restore an AI-quota pause saved before a restart, and record the boot
+    // (count + time) so unexpected restarts show up in Configuration.
+    const { loadQuotaPause } = await import("../llm/quota.js");
+    await loadQuotaPause();
+    const { db: bootDb, schema: bootSchema } = await import("../db/index.js");
+    const nowIso = new Date().toISOString();
+    await bootDb.insert(bootSchema.systemConfig).values({ key: "boot_count", value: "1", updatedAt: nowIso })
+      .onConflictDoUpdate({ target: bootSchema.systemConfig.key, set: { value: sql`cast(${bootSchema.systemConfig.value} as integer) + 1`, updatedAt: nowIso } });
+    await bootDb.insert(bootSchema.systemConfig).values({ key: "last_boot_at", value: nowIso, updatedAt: nowIso })
+      .onConflictDoUpdate({ target: bootSchema.systemConfig.key, set: { value: nowIso, updatedAt: nowIso } });
+    const { recoverInterrupted, importRoadmap, reopenUnverifiedShipped } = await import("../core/idea-queue.js");
+    await recoverInterrupted();
+    await reopenUnverifiedShipped();
+    await importRoadmap();
+  } catch (e) { log.warn({ error: (e as Error).message }, "Failed to recover idea queue"); }
+
+  // No loop is started on boot any more. The scheduler runs one iteration per
+  // slot, and only once an operator has enabled it.
+  const { ensureProjectAndRunCycle } = await import("../api/routes.js");
+  const { holdForDeploy } = await import("../deploy/update-gate.js");
+  startScheduler(() => ensureProjectAndRunCycle(), { holdForDeploy });
+}

@@ -1,5 +1,4 @@
 import { chatForTask } from "../llm/router.js";
-import { rethrowIfQuota } from "../llm/quota.js";
 import { db, schema } from "../db/index.js";
 import { eq, desc } from "drizzle-orm";
 import { childLogger } from "../core/logger.js";
@@ -187,31 +186,10 @@ Return JSON:
     ], { jsonMode: true, timeoutMs: 90_000 });
     raw = (result as { data: Record<string, unknown> }).data;
   } catch (llmErr) {
-    rethrowIfQuota(llmErr);
-    log.warn({ error: (llmErr as Error).message }, "LLM call failed — using mode-aware deterministic strategy");
-    const { getEvolutionMode } = await import("../worker/state.js");
-    const mode = getEvolutionMode();
-    const modeTitle = mode === "features" ? "Add new user-facing feature"
-      : mode === "quality" ? "Improve code quality and accessibility"
-      : mode === "polish" ? "Polish visual design and UX"
-      : "Improve application foundation";
-    const fallbackIdea: Idea = {
-      title: modeTitle,
-      description: modeTitle,
-      category: mode,
-      impact: 7,
-      confidence: 8,
-      effort: 3,
-      strategicValue: 7,
-      reason: `Deterministic fallback — LLM unavailable, mode: ${mode}`,
-    };
-    raw = {
-      ideas: [fallbackIdea],
-      selectedIdea: fallbackIdea,
-      selectionReason: `LLM unavailable — deterministic fallback for ${mode} mode`,
-      dismissedFindings: [],
-      flaggedForReview: false,
-    };
+    // No deterministic stand-in ideas: an iteration without a real strategy
+    // must stop rather than build filler (Phase 1 fail-closed rule).
+    log.warn({ error: (llmErr as Error).message }, "Strategist LLM call failed — stopping the iteration");
+    throw llmErr;
   }
 
   const data: StrategyResult = {

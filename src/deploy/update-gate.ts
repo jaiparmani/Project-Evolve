@@ -11,7 +11,7 @@
  * reports pending updates and Render keeps deploying on push as before.
  *
  * Keep-alive: pings its own public URL so the free instance never idles out
- * while the evolution loop is on.
+ * while the scheduler is enabled (pings cost no LLM calls).
  */
 import { childLogger } from "../core/logger.js";
 
@@ -116,8 +116,10 @@ export function startUpdateGate() {
     // Render's free plan sleeps after 15 idle minutes, which kills a running cycle.
     setInterval(async () => {
       try {
-        const { isLoopActive, getRunning } = await import("../worker/state.js");
-        if (!isLoopActive() && !getRunning()) return;
+        // Only while the scheduler is on (so its hourly timer can fire) or a cycle runs. No LLM cost.
+        const { getRunning } = await import("../worker/state.js");
+        const { getSchedulerSettings } = await import("../core/scheduler.js");
+        if (!getSchedulerSettings().enabled && !getRunning()) return;
         await fetch(`${EXTERNAL_URL}/health`, { signal: AbortSignal.timeout(20_000) });
       } catch { /* best effort */ }
     }, 10 * 60_000);

@@ -16,12 +16,7 @@ if [ -f evolving-app/package.json ]; then
   (cd evolving-app && npm install --ignore-scripts 2>&1 || true)
 fi
 
-# Start control room and worker
+# Start the control room. It runs the scheduler itself (disabled until you
+# enable it in the dashboard); a separate worker process is not needed.
 echo "→ Starting Control Room on port ${PORT:-3000}..."
-echo "→ Starting Evolution Worker..."
-
-npx concurrently \
-  --names "server,worker" \
-  --prefix-colors "cyan,magenta" \
-  "npx tsx src/web/server.ts" \
-  "npx tsx src/worker/index.ts"
+exec npx tsx src/web/server.ts

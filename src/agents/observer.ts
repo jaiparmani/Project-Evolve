@@ -1,5 +1,5 @@
 import { chatForTask } from "../llm/router.js";
-import { rethrowIfQuota } from "../llm/quota.js";
+import { rethrowIfLLMStop } from "../llm/budget.js";
 import { db, schema } from "../db/index.js";
 import { eq, desc } from "drizzle-orm";
 import { childLogger } from "../core/logger.js";
@@ -9,6 +9,7 @@ import { resolve, extname } from "path";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { evaluateRoadmap } from "../core/roadmap.js";
+import { childEnv } from "../core/child-env.js";
 
 const execAsync = promisify(exec);
 
@@ -140,6 +141,7 @@ async function gatherVerifiableFacts(appDir: string): Promise<string> {
     const { stdout } = await execAsync("npx tsc --noEmit 2>&1 || true", {
       cwd: appDir,
       timeout: 30000,
+      env: childEnv(),
     });
     const tsErrors = (stdout || "").split("\n").filter((l: string) => l.includes("error TS"));
     facts.push(`TypeScript check: ${tsErrors.length} errors`);
@@ -289,7 +291,7 @@ Focus on meaningful, evidence-backed improvements. Prefer fewer high-confidence 
     ], { jsonMode: true });
     raw = (result as { data: Record<string, unknown> }).data;
   } catch (llmErr) {
-    rethrowIfQuota(llmErr);
+    rethrowIfLLMStop(llmErr);
     log.warn({ error: (llmErr as Error).message }, "LLM call failed — falling back to baseline observations");
   }
 

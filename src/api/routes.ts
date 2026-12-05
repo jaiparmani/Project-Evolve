@@ -1,15 +1,17 @@
 import { Router } from "express";
 import { db, schema } from "../db/index.js";
 import { eq, desc, sql, count } from "drizzle-orm";
-import { getWorkerStatus, getRunning, setRunning, setCycleId, incrementCycles, canRunCycle, startLoop, stopLoop, isLoopActive, getEvolutionMode, setEvolutionMode, type EvolutionMode } from "../worker/state.js";
+import { getWorkerStatus, getRunning, setRunning, setCycleId, getEvolutionMode, setEvolutionMode, type EvolutionMode } from "../worker/state.js";
 import { getDeployStatus } from "../deploy/deployer.js";
-import { getClient } from "../llm/openrouter.js";
-import { runCycle, type UserIdea } from "../worker/cycle.js";
+import { runCycle, cancelCycle, type UserIdea, type CycleResult } from "../worker/cycle.js";
 import { childLogger } from "../core/logger.js";
 import { evaluateRoadmap, ROADMAP } from "../core/roadmap.js";
 import { config } from "../core/config.js";
 import { backupDb } from "../db/persist.js";
 import { quotaPause, clearQuotaPause } from "../llm/quota.js";
+import { budgetStatus, recentCalls, setPolicy, closeBreaker, openBreaker, canSpend, type BudgetPolicy } from "../llm/budget.js";
+import { getSchedulerSettings, setSchedulerSettings, schedulerStatus, runIteration } from "../core/scheduler.js";
+import { lockStatus, ITERATION_LOCK } from "../core/lock.js";
 import { deployGateStatus, triggerDeploy, checkForUpdates, holdForDeploy } from "../deploy/update-gate.js";
 import { submitIdea, queueIdea, dismissIdea, moveIdea, editIdea, analyseIdea, claimNext, finishIdea, getBoard, getIdea, peekNext, ideaBrief, autoFill, getAutoplan, setAutoplan } from "../core/idea-queue.js";
 
@@ -21,7 +23,8 @@ apiRouter.get("/status", async (_req, res) => {
   const project = projects[0];
   const worker = getWorkerStatus();
   const deploy = getDeployStatus();
-  const llmStats = getClient().stats;
+  const budget = budgetStatus();
+  const llmStats = { requests: budget.today.calls, tokens: budget.today.tokens, failed: budget.today.failed, refused: budget.today.refused, breaker: budget.breaker.state };
 
   const todayCycles = await db
     .select({ count: count() })
@@ -36,6 +39,7 @@ apiRouter.get("/status", async (_req, res) => {
     todayCycles: todayCycles[0]?.count || 0,
     deployGate: deployGateStatus(),
     llmPause: quotaPause(),
+    scheduler: { enabled: getSchedulerSettings().enabled, nextRunAt: schedulerStatus().nextRunAt },
   });
 });
 
@@ -115,9 +119,14 @@ apiRouter.get("/config", async (_req, res) => {
   res.json(configs);
 });
 
+// Only plain settings may be written here. Engine state (quota pause, breaker,
+// scheduler, budget policy, mode) has dedicated, validated endpoints.
+const WRITABLE_CONFIG_KEYS = new Set(["idea_autoplan", "idea_autoplan_depth"]);
+
 apiRouter.post("/config", async (req, res) => {
-  const { key, value } = req.body;
+  const { key, value } = req.body || {};
   if (!key || value === undefined) return res.status(400).json({ error: "key and value required" });
+  if (!WRITABLE_CONFIG_KEYS.has(String(key))) return res.status(400).json({ error: `"${key}" can't be set here. Writable keys: ${[...WRITABLE_CONFIG_KEYS].join(", ")}` });
   await db
     .insert(schema.systemConfig)
     .values({ key, value: String(value), updatedAt: new Date().toISOString() })
@@ -128,7 +137,12 @@ apiRouter.post("/config", async (req, res) => {
   res.json({ ok: true });
 });
 
-export async function ensureProjectAndRunCycle(userIdea?: UserIdea) {
+/**
+ * Run one cycle (taking the next queued idea if none is given). Callers must
+ * hold the iteration lock: use runIteration() from core/scheduler.ts, which
+ * also applies the LLM budget checks. Returns the cycle result.
+ */
+export async function ensureProjectAndRunCycle(userIdea?: UserIdea): Promise<CycleResult> {
   setRunning(true);
   let claimedId: string | undefined;
   try {
@@ -163,11 +177,11 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea) {
     try {
       const result = await runCycle(projects[0].id, userIdea);
       if (claimedId) await finishIdea(claimedId, result).catch(() => {});
+      return result;
     } catch (e) {
       if (claimedId) await finishIdea(claimedId, { status: "failed", error: (e as Error).message }).catch(() => {});
       throw e;
     }
-    incrementCycles();
   } finally {
     setRunning(false);
     setCycleId(null);
@@ -176,7 +190,82 @@ export async function ensureProjectAndRunCycle(userIdea?: UserIdea) {
 }
 
 // Try the AI again now (e.g. after adding keys to the gateway).
-apiRouter.post("/llm/resume", (_req, res) => { clearQuotaPause(); res.json({ ok: true }); });
+apiRouter.post("/llm/resume", (_req, res) => { clearQuotaPause(); closeBreaker("manual resume"); res.json({ ok: true }); });
+
+// ---------- Scheduler ----------
+apiRouter.get("/scheduler", (_req, res) => { res.json(schedulerStatus()); });
+
+apiRouter.put("/scheduler", (req, res) => {
+  const { enabled, intervalMinutes } = req.body || {};
+  try {
+    const s = setSchedulerSettings({
+      enabled: typeof enabled === "boolean" ? enabled : undefined,
+      intervalMinutes: intervalMinutes !== undefined ? Number(intervalMinutes) : undefined,
+    });
+    res.json({ ok: true, ...s, status: schedulerStatus() });
+  } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+/**
+ * For an external cron (e.g. hourly GitHub Action or Render Cron Job) on hosts
+ * that sleep. Idempotent per slot: extra calls in the same hour do nothing.
+ */
+apiRouter.post("/scheduler/tick", async (_req, res) => {
+  try { res.json(await runIteration("external")); } catch (e) { res.status(500).json({ error: (e as Error).message }); }
+});
+
+// ---------- Iterations ----------
+/** Reasons a manual run can't start right now (no LLM calls are made to find out). */
+function manualRunBlocker(): string | null {
+  if (holdForDeploy()) return "A deploy is in progress; runs resume after it";
+  if (getRunning() || lockStatus(ITERATION_LOCK).held) return "An iteration is already running";
+  const spend = canSpend();
+  if (!spend.ok) return `${spend.reason}${spend.until ? ` (until ${new Date(spend.until).toUTCString()})` : ""}`;
+  return null;
+}
+
+function startManualRun() {
+  setImmediate(() => {
+    runIteration("manual").catch((e) => log.error({ error: (e as Error).message }, "Manual iteration failed"));
+  });
+}
+
+apiRouter.post("/iterations/run-now", (_req, res) => {
+  const blocker = manualRunBlocker();
+  if (blocker) return res.status(409).json({ error: blocker });
+  res.json({ ok: true, message: "Iteration started" });
+  startManualRun();
+});
+
+apiRouter.post("/iterations/:id/cancel", (req, res) => {
+  const ok = cancelCycle(req.params.id);
+  if (!ok) return res.status(404).json({ error: "That cycle is not running in this process" });
+  res.json({ ok: true, message: "Cancel requested; the cycle stops at its next step" });
+});
+
+// ---------- LLM budget ----------
+apiRouter.get("/budget", (_req, res) => { res.json(budgetStatus()); });
+
+apiRouter.get("/budget/calls", (req, res) => {
+  res.json(recentCalls(parseInt(String(req.query.limit || "50"), 10) || 50));
+});
+
+apiRouter.put("/budget/policy", (req, res) => {
+  try { res.json({ ok: true, policy: setPolicy((req.body || {}) as Partial<BudgetPolicy>) }); } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+/** Kill switch: refuse all LLM calls for the given hours (default 24). */
+apiRouter.post("/budget/breaker/open", (req, res) => {
+  const hours = Math.min(Math.max(Number(req.body?.hours) || 24, 0.25), 24 * 30);
+  openBreaker("Opened by the operator", new Date(Date.now() + hours * 3600_000).toISOString());
+  res.json({ ok: true, breaker: budgetStatus().breaker });
+});
+
+apiRouter.post("/budget/breaker/close", (_req, res) => {
+  clearQuotaPause();
+  closeBreaker("closed by the operator");
+  res.json({ ok: true, breaker: budgetStatus().breaker });
+});
 
 apiRouter.get("/deploy/status", async (_req, res) => {
   await checkForUpdates();
@@ -193,18 +282,10 @@ apiRouter.post("/deploy/now", async (_req, res) => {
 });
 
 apiRouter.post("/evolve", async (_req, res) => {
-  if (holdForDeploy()) return res.status(409).json({ error: "A deploy is in progress; cycles resume after it" });
-  const pause = quotaPause();
-  if (pause) return res.status(503).json({ error: `The AI quota is used up until ${new Date(pause.until).toUTCString()}. Add more keys to the LLM gateway, or wait.` });
-  if (getRunning()) {
-    return res.status(409).json({ error: "A cycle is already running" });
-  }
-  if (!canRunCycle()) {
-    return res.status(429).json({ error: "Daily cycle limit reached" });
-  }
-
+  const blocker = manualRunBlocker();
+  if (blocker) return res.status(409).json({ error: blocker });
   res.json({ ok: true, message: "Evolution cycle triggered" });
-  setImmediate(() => { ensureProjectAndRunCycle().catch((e) => log.error({ error: (e as Error).message }, "Manual cycle failed")); });
+  startManualRun();
 });
 
 // Steered evolution: put the idea at the front of the queue and build it as soon as possible
@@ -214,9 +295,7 @@ apiRouter.post("/evolve/steer", async (req, res) => {
   const idea = await submitIdea({ title, description, top: true });
   const running = getRunning();
   res.json({ ok: true, idea, message: running ? `Queued first: "${idea.title}". It starts when the current cycle ends.` : `Analysing "${idea.title}", then building it` });
-  if (!running && !isLoopActive() && canRunCycle()) {
-    setImmediate(() => { ensureProjectAndRunCycle().catch((e) => log.error({ error: (e as Error).message }, "Steered cycle failed")); });
-  }
+  if (!running && !manualRunBlocker()) startManualRun();
 });
 
 // ---------- Idea queue ----------
@@ -374,21 +453,21 @@ apiRouter.post("/idea-bank/generate", async (_req, res) => {
   }
 });
 
+// Kept for the existing dashboard: "loop" now means the scheduler. There is no
+// back-to-back loop any more; enabling runs one iteration per slot (hourly).
 apiRouter.post("/loop/start", (_req, res) => {
-  if (isLoopActive()) {
-    return res.json({ ok: true, message: "Loop already running" });
-  }
-  startLoop(ensureProjectAndRunCycle);
-  res.json({ ok: true, message: "Evolution loop started — cycles will run back-to-back" });
+  const s = setSchedulerSettings({ enabled: true });
+  res.json({ ok: true, message: `Scheduler enabled — one iteration every ${s.intervalMinutes} minutes` });
 });
 
 apiRouter.post("/loop/stop", (_req, res) => {
-  stopLoop();
-  res.json({ ok: true, message: "Evolution loop stopped" });
+  setSchedulerSettings({ enabled: false });
+  res.json({ ok: true, message: "Scheduler disabled — no iterations will run" });
 });
 
 apiRouter.get("/loop/status", (_req, res) => {
-  res.json({ active: isLoopActive(), ...getWorkerStatus() });
+  const sched = schedulerStatus();
+  res.json({ active: sched.enabled, intervalMinutes: sched.intervalMinutes, nextRunAt: sched.nextRunAt, ...getWorkerStatus() });
 });
 
 apiRouter.get("/evolution-mode", (_req, res) => {

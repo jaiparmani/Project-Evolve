@@ -1,36 +1,20 @@
+/**
+ * Run one iteration now from the command line. Goes through the same lock and
+ * LLM budget checks as the scheduler, so it cannot overlap a running cycle.
+ */
 import "../core/config.js";
-import { db, schema } from "../db/index.js";
-import { runCycle } from "./cycle.js";
 import { childLogger } from "../core/logger.js";
-import { nanoid } from "nanoid";
-import { config } from "../core/config.js";
+import { startScheduler, runIteration, stopScheduler } from "../core/scheduler.js";
+import { ensureProjectAndRunCycle } from "../api/routes.js";
 
 const log = childLogger("evolve-now");
 
 async function main() {
-  log.info("Triggering manual evolution cycle");
-
-  const existing = await db.select().from(schema.projects).limit(1);
-  let projectId: string;
-
-  if (existing.length) {
-    projectId = existing[0].id;
-  } else {
-    projectId = nanoid();
-    const now = new Date().toISOString();
-    await db.insert(schema.projects).values({
-      id: projectId,
-      name: "Evolving App",
-      description: "An application that improves itself autonomously",
-      appDir: config.app.dir,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-
-  const result = await runCycle(projectId);
-  log.info(result, "Evolution cycle complete");
-  process.exit(0);
+  startScheduler(() => ensureProjectAndRunCycle());
+  const outcome = await runIteration("manual");
+  stopScheduler();
+  log.info(outcome, "Manual iteration finished");
+  process.exit(outcome.status === "ran" && outcome.result?.status === "completed" ? 0 : 1);
 }
 
 main().catch((e) => {

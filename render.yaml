@@ -20,14 +20,21 @@ services:
         value: ./evolving-app
       - key: DEPLOY_PORT
         value: 3001
-      - key: EVOLVE_INTERVAL_MINUTES
-        value: 30
-      - key: EVOLVE_MAX_CYCLES_PER_DAY
-        value: 0
-      - key: EVOLVE_LOOP_DELAY_SECONDS
-        value: 15
+      # The scheduler starts DISABLED; enable it in the dashboard (Configuration).
+      - key: EVOLVE_SCHEDULER_INTERVAL_MINUTES
+        value: 60
       - key: EVOLVE_CYCLE_TIMEOUT_MINUTES
         value: 20
+      # Hard LLM limits (src/llm/budget.ts). Requests = HTTP requests to the gateway.
+      - key: EVOLVE_MAX_REQUESTS_PER_CYCLE
+        value: 6
+      - key: EVOLVE_MAX_CALLS_PER_DAY
+        value: 60
+      - key: EVOLVE_MAX_TOKENS_PER_DAY
+        value: 400000
+      # Required for any change made through the dashboard/API in production.
+      - key: EVOLVE_ADMIN_TOKEN
+        sync: false
       # Deploy between cycles instead of mid-cycle: turn off Auto-Deploy for this
       # service, create a Deploy Hook (Settings > Deploy Hook) and paste it here.
       - key: RENDER_DEPLOY_HOOK_URL

@@ -209,7 +209,7 @@ Reply with ONLY a JSON object:
 }`;
 
   try {
-    const res = (await chatForTask("plan", [{ role: "user", content: prompt }], { jsonMode: true, maxTokens: 2048, timeoutMs: 90_000 })) as {
+    const res = (await chatForTask("analyse", [{ role: "user", content: prompt }], { jsonMode: true, maxTokens: 2048, timeoutMs: 90_000 })) as {
       data: Record<string, any>; meta: { model: string };
     };
     const d = res.data || {};
@@ -348,8 +348,8 @@ export async function finishIdea(id: string, result: { cycleId?: string; status:
   const [idea] = await db.select().from(schema.ideas).where(eq(schema.ideas.id, id));
   if (!idea) return;
   if (result.quotaPaused) {
-    // Not the idea's fault: back to the front, no attempt used.
-    await db.update(schema.ideas).set({ status: "queued", queueRank: await nextRank(true), reason: "Waiting for the AI quota to reset", updatedAt: nowIso() })
+    // Not the idea's fault (quota, circuit breaker, daily budget, outage): back to the front, no attempt used.
+    await db.update(schema.ideas).set({ status: "queued", queueRank: await nextRank(true), reason: `Waiting for the AI: ${(result.error || "LLM unavailable").slice(0, 300)}`, updatedAt: nowIso() })
       .where(eq(schema.ideas.id, id));
     scheduleBackup();
     return;

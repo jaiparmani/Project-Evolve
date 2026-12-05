@@ -73,6 +73,16 @@ export class GitManager {
     }
   }
 
+  /** Throw away a rejected experiment: its worktree and its branch. Never touches the main checkout. */
+  async discardWorktree(wt: { path: string; branch: string }): Promise<void> {
+    await this.removeWorktree(wt.path);
+    try {
+      await this.git.raw(["branch", "-D", wt.branch]);
+    } catch {
+      log.warn("Could not delete branch %s", wt.branch);
+    }
+  }
+
   async commitChanges(
     message: string,
     worktreePath?: string
