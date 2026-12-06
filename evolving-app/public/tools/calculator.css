@@ -1,0 +1,15 @@
+#calc {
+  display: flex;
+  flex-direction: column;
+  max-width: 200px;
+}
+
+#calc input,
+#calc button {
+  margin: 5px 0;
+}
+
+#result {
+  margin-top: 10px;
+  font-weight: bold;
+}
