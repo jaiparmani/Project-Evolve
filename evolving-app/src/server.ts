@@ -12,6 +12,7 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 const BASE_PATH = normaliseBase(process.env.BASE_PATH || "/");
 const PUBLIC_DIR = resolve(__dirname, "../public");
+const VIEWS_DIR = resolve(__dirname, "../src/views");
 
 function normaliseBase(b: string): string {
   const withLead = b.startsWith("/") ? b : `/${b}`;
@@ -21,6 +22,17 @@ function normaliseBase(b: string): string {
 /** Send an HTML page with <base href> set to where the app is mounted. */
 function sendPage(res: Response, file: string): void {
   const html = readFileSync(file, "utf-8");
+  const withBase = /<base\s/i.test(html) ? html : html.replace(/<head([^>]*)>/i, `<head$1>\n  <base href="${BASE_PATH}">`);
+  res.type("html").send(withBase);
+}
+
+/** Render a page fragment inside the shared layout, then inject <base>. */
+function renderPage(res: Response, file: string, title: string): void {
+  const layout = readFileSync(resolve(VIEWS_DIR, "layout.html"), "utf-8");
+  const content = readFileSync(file, "utf-8");
+  let html = layout
+    .replace("{{title}}", title)
+    .replace("{{content}}", content);
   const withBase = /<base\s/i.test(html) ? html : html.replace(/<head([^>]*)>/i, `<head$1>\n  <base href="${BASE_PATH}">`);
   res.type("html").send(withBase);
 }
@@ -41,12 +53,21 @@ app.use(express.json());
 // Tool pages with shared layout
 app.use(toolRouter);
 
+// New tool routes – overview and calculator pages (wrapped in shared layout)
+app.get("/tools/overview/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "overview.html"), "Overview");
+});
+
+app.get("/tools/calculator/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "calculator.html"), "Calculator");
+});
+
 // Health check endpoint
 app.get("/health", (req: Request, res: Response) => {
   res.json({ status: "ok", version: "0.1.0", timestamp: new Date().toISOString() });
 });
 
-// Serve static HTML pages
+// Serve the root index page
 app.get("/", (req: Request, res: Response) => {
   sendPage(res, resolve(__dirname, "../index.html"));
 });
