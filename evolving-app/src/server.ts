@@ -5,12 +5,12 @@ import { fileURLToPath } from "url";
 import helmet from "helmet";
 import todoRoutes from "./routes/todoRoutes.js";
 import kanbanRoutes from "./routes/kanbanRoutes.js";
+import { toolRouter } from "./middleware/layoutMiddleware.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.use(toolRouter);
 const PORT = process.env.PORT || 3001;
-// Where the app is mounted. In production the control room serves it under /app/;
-// pages get a <base href> so their relative URLs (api/..., todos/...) resolve there.
 const BASE_PATH = normaliseBase(process.env.BASE_PATH || "/");
 const PUBLIC_DIR = resolve(__dirname, "../public");
 
@@ -32,7 +32,7 @@ app.use(helmet({
     directives: {
       "script-src": ["'self'", "'unsafe-inline'"],
       "script-src-attr": ["'unsafe-inline'"],
-      "style-src": ["'self'", "'unsafe-inline'", "https:"],
+      "style-src": ["'self'", "'unsafe-inline'", "https:"]
     },
   },
 }));
@@ -62,6 +62,9 @@ app.use(express.static(PUBLIC_DIR, { index: false, redirect: false, maxAge: "5m"
 // API routes
 app.use("/api/todos", todoRoutes);
 app.use("/api/kanban", kanbanRoutes);
+
+// Tool routes from layout middleware
+// Mount toolRouter for /tools/:tool/ paths
 
 // Existing visitors API (unchanged)
 app.get("/api/visitors", (req: Request, res: Response) => {
