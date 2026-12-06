@@ -167,6 +167,7 @@ CRITICAL RULES:
 - The relative-URL rule is for pages and browser code only. Tests talk to the server directly: fetch(baseUrl + "/tools/x") with a slash between the origin and the path.
 - Test files must match the app's test script pattern (e.g. test/<name>.test.mjs) and use node:test (import { test } from "node:test"; import assert from "node:assert/strict").
 - .mjs/.js files (tests, browser scripts in public/) are plain JavaScript: no TypeScript syntax (no "as X", no type annotations, no interfaces). Only .ts files under src/ are compiled.
+- Test files run IN PARALLEL. Start the server in tests with the app's existing test helper if it has one (e.g. test/helpers/server.mjs: const { base, stop } = await startServer(), which listens on a random port), or app.listen(0); never a fixed port, and always stop it. Keep src/server.ts exporting the app and only listening when run directly, as it does now: the tests depend on that.
 - Import only Node built-ins and packages already listed in package.json; nothing else is installed (no jsdom, supertest, cheerio, node-fetch). Test pages by starting the server and checking fetch() responses: status codes and the HTML text with regexes.
 ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
