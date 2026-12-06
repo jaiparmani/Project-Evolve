@@ -143,3 +143,10 @@ test("recovery and scope reduction read as their own steps, and the summary coun
   assert.equal(sm.tokens, 6500);
   assert.equal(sm.durationMs, 90_000);
 });
+
+test("a test that loads the DB without choosing a path gets a throwaway file, never the repo's", async () => {
+  const { dbPath, dbPathOverridden } = await import("../../src/db/path.ts");
+  const { tmpdir } = await import("os");
+  assert.ok(dbPath.startsWith(tmpdir()), dbPath);
+  assert.equal(dbPathOverridden, true, "so the restore from git (git config, checkout of the backup) never runs");
+});
