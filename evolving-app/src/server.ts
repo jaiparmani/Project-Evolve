@@ -9,7 +9,6 @@ import { toolRouter } from "./middleware/layoutMiddleware.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.use(toolRouter);
 const PORT = process.env.PORT || 3001;
 const BASE_PATH = normaliseBase(process.env.BASE_PATH || "/");
 const PUBLIC_DIR = resolve(__dirname, "../public");
@@ -39,6 +38,9 @@ app.use(helmet({
 // JSON body parsing
 app.use(express.json());
 
+// Tool pages with shared layout
+app.use(toolRouter);
+
 // Health check endpoint
 app.get("/health", (req: Request, res: Response) => {
   res.json({ status: "ok", version: "0.1.0", timestamp: new Date().toISOString() });
@@ -62,9 +64,6 @@ app.use(express.static(PUBLIC_DIR, { index: false, redirect: false, maxAge: "5m"
 // API routes
 app.use("/api/todos", todoRoutes);
 app.use("/api/kanban", kanbanRoutes);
-
-// Tool routes from layout middleware
-// Mount toolRouter for /tools/:tool/ paths
 
 // Existing visitors API (unchanged)
 app.get("/api/visitors", (req: Request, res: Response) => {
@@ -102,9 +101,12 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   res.status(500).json({ error: "Internal Server Error" });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
-});
+const isDirectRun = fileURLToPath(import.meta.url) === process.argv[1];
+if (isDirectRun) {
+  app.listen(PORT, () => {
+    console.log(`Server listening on port ${PORT}`);
+  });
+}
 
 // Process‑level error handlers
 process.on("uncaughtException", (err) => {
@@ -115,3 +117,5 @@ process.on("unhandledRejection", (reason) => {
   console.error("Unhandled Rejection:", reason);
   process.exit(1);
 });
+
+export { app };
