@@ -256,7 +256,8 @@ export function verifyChange(input: {
   // reach the control room instead of the app's own server.
   const absolute = absoluteClientUrls(diff.patch);
   out.push({ id: "mount_safe", name: "Works under the /app mount", passed: absolute.length === 0,
-    detail: absolute.length ? `Absolute URLs in client code (use relative ones, e.g. "api/x", "todos/app.js"):\n${absolute.slice(0, 8).join("\n")}` : "Client code uses relative URLs" });
+    detail: absolute.length ? `Absolute URLs in client code (use relative ones, e.g. "api/x", "todos/app.js"):\n${absolute.slice(0, 8).join("\n")}${
+      absolute.some((l) => /<base\s/i.test(l)) ? "\nRemove the <base> tag: the server inserts <base href> into every page it sends (from BASE_PATH); a hard-coded one breaks the app anywhere but /app/." : ""}` : "Client code uses relative URLs" });
   if (absolute.length) fail(correctable("absolute_urls", out[out.length - 1].detail));
 
   // 6b. Runtime evidence: the built app starts and serves its pages (as in production).

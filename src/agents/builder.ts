@@ -166,11 +166,13 @@ CRITICAL RULES:
 - The server runs COMPILED from dist/ (tsc compiles src/**/*.ts only and copies no other files). Never put HTML/templates/JSON the server reads at runtime under src/: put them in public/ or a top-level views/ folder and read them with resolve(__dirname, "../views/...") (from dist/server.js, ".." is the app root). If the plan puts such files under src/ anyway, read them from resolve(__dirname, "../src/...") - never from __dirname itself. A missing file there means every such page returns 500.
 - The relative-URL rule is for pages and browser code only. Tests talk to the server directly: fetch(baseUrl + "/tools/x") with a slash between the origin and the path.
 - Test files must match the app's test script pattern (e.g. test/<name>.test.mjs) and use node:test (import { test } from "node:test"; import assert from "node:assert/strict").
+- .mjs/.js files (tests, browser scripts in public/) are plain JavaScript: no TypeScript syntax (no "as X", no type annotations, no interfaces). Only .ts files under src/ are compiled.
+- Import only Node built-ins and packages already listed in package.json; nothing else is installed (no jsdom, supertest, cheerio, node-fetch). Test pages by starting the server and checking fetch() responses: status codes and the HTML text with regexes.
 ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
     : "- Do NOT create test files unless the plan specifically asks for tests."}
 - Every file under "Files to create" MUST appear in "changes" with full content. Skipping one means the goal is not met.
-- In production the app's own server runs behind the path prefix /app/ and every page gets <base href="/app/">. So in HTML and client-side JavaScript use RELATIVE URLs with no leading slash: fetch("api/kanban"), <script src="todos/app.js">, <a href="todos/">. Never "/api/...", "/todos" or other absolute paths: they would reach a different server. Serve new HTML pages through the server's sendPage() helper (it adds the <base>), and link every new page from index.html (or the shared navigation) so users can reach it.`;
+- In production the app's own server runs behind the path prefix /app/. The server inserts the <base href> tag into every page it sends (from BASE_PATH): never write a <base> tag yourself, in templates, layouts or pages. So in HTML and client-side JavaScript use RELATIVE URLs with no leading slash: fetch("api/kanban"), <script src="todos/app.js">, <a href="todos/">. Never "/api/...", "/todos" or other absolute paths: they would reach a different server. Serve new HTML pages through the server's existing page helpers (e.g. sendPage(), or the layout renderer; they add the <base>), and link every new page from index.html (or the shared navigation) so users can reach it.`;
 
   let changes: FileChange[] = [];
   try {

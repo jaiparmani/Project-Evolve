@@ -518,6 +518,18 @@ test("a page served with unfilled template placeholders fails the runtime check,
   assert.equal(already.checks.find((c) => c.id === "runtime")!.passed, true, "a placeholder that was already there doesn't block an unrelated change");
 });
 
+test("a hard-coded <base> tag is reported with the instruction to remove it", () => {
+  const ok = (body: string) => ({ passed: true, ran: true, output: body });
+  const base = { typescriptCheck: ok(""), buildCheck: ok(""), testCheck: ok("ok 1 - a\n# tests 1\n# pass 1\n# fail 0") };
+  const after = { ...base, testCheck: ok("ok 1 - a\nok 2 - b\n# tests 2\n# pass 2\n# fail 0") };
+  const patch = "diff --git a/src/views/layout.html b/src/views/layout.html\n+++ b/src/views/layout.html\n+<base href=\"/app/\">\n+<a href=\"tools/x/\">x</a>";
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["src/a.ts"], testFiles: ["test/b.test.mjs"], testCasesAdded: 1, testNames: ["b"], substantive: true, patch: patch + "\n+feature tools layout" };
+  const r = V.verifyChange({ diff, checks: after, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature tools layout"] });
+  const c = r.checks.find((x) => x.id === "mount_safe")!;
+  assert.equal(c.passed, false, c.detail);
+  assert.match(c.detail, /Remove the <base> tag: the server inserts/);
+});
+
 test("analyseDiff records the names of added tests", () => {
   writeFileSync(join(repo.app, "test", "named.test.mjs"), 'import { test } from "node:test";\ntest("adds a card", () => {});\nit(`moves ${"x"} card`, () => {});\n');
   const d = V.analyseDiff(repo.app, git(repo.root, "rev-parse", "HEAD"));
