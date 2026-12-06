@@ -156,6 +156,8 @@ test("implement calls ask the gateway for a fast strong model with fallbacks; ov
   sqlite.exec("DELETE FROM system_config WHERE key = 'llm_task_models'");
   assert.equal(R.gatewayTaskModels().implement, R.DEFAULT_GATEWAY_TASK_MODELS.implement);
   assert.ok((R.GATEWAY_FALLBACK_MODELS.implement ?? []).length >= 2, "implement has fallbacks for a slow or failing model");
+  assert.ok(R.gatewayTaskModels().analyse, "the recovery agent asks for a named model, not the random free pool");
+  assert.ok((R.GATEWAY_FALLBACK_MODELS.analyse ?? []).every((m) => m !== ""), "and its fallbacks are named models too");
   assert.equal(R.gatewayTaskModels().plan, undefined, "other tasks let the gateway choose");
   R.setGatewayTaskModels({ review: "some/model:free", implement: "" });
   assert.equal(R.gatewayTaskModels().review, "some/model:free");

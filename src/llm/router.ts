@@ -104,6 +104,9 @@ export async function selectModel(task: TaskType): Promise<string> {
  */
 export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
   implement: "nvidia/nemotron-3.5-super-vl:free",
+  // The recovery agent diagnoses code from evidence; a random free model (it got
+  // a 1.7B one in production) returns prose or broken JSON instead.
+  analyse: "nvidia/nemotron-3.5-super-vl:free",
 };
 
 /**
@@ -114,6 +117,7 @@ export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
  */
 export const GATEWAY_FALLBACK_MODELS: Partial<Record<TaskType, string[]>> = {
   implement: ["nvidia/nemotron-3-ultra-550b-a55b:free", ""],
+  analyse: ["nvidia/nemotron-3-ultra-550b-a55b:free", "baidu/ernie-5.5-flash-preview:free"],
   plan: [""],
   review: [""],
 };

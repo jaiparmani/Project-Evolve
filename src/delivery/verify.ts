@@ -121,6 +121,18 @@ export function testCounts(output: string): { total: number; passed: number; fai
   return null;
 }
 
+/** Names of the tests that passed (TAP "ok 3 - name", spec "✔ name"); skipped tests are left out. */
+export function passingTests(output: string): Set<string> {
+  const out = new Set<string>();
+  for (const l of output.split("\n")) {
+    const t = l.trim().replace(/\s*\([\d.]+m?s\)$/, "");
+    if (/#\s*(SKIP|TODO)\b/i.test(t)) continue;
+    const m = /^ok \d+ - (.+)$/.exec(t) ?? /^[✔✓] (.+)$/.exec(t);
+    if (m) out.add(m[1].trim());
+  }
+  return out;
+}
+
 /** Whether a test of this name shows up as a result line (TAP "ok 3 - name", spec "✔ name"). */
 export function testRan(output: string, name: string): boolean {
   const n = name.trim();
@@ -257,8 +269,8 @@ export function verifyChange(input: {
     const serverLog = rootCause(rt.log, 30);
     out.push({ id: "runtime", name: "Runs and serves its pages", passed: ok,
       detail: !rt.started ? `The app did not start: ${rt.reason}\n${serverLog}`
-        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.status ?? r.error}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
-        : `Started; ${rt.results.map((r) => `${r.path} ${r.status}`).join(", ")}` });
+        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.finalPath ? `redirected to ${r.finalPath} → ` : ""}${r.status ?? r.error}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
+        : `Started; ${rt.results.map((r) => `${r.path}${r.finalPath ? ` → ${r.finalPath}` : ""} ${r.status}`).join(", ")}` });
     if (!ok) fail(correctable("runtime", out[out.length - 1].detail));
   }
 
@@ -268,7 +280,13 @@ export function verifyChange(input: {
     for (const [k, label] of [["typescriptCheck", "type check"], ["buildCheck", "build"], ["testCheck", "tests"]] as const) {
       if (baseline[k].passed && baseline[k].ran !== false && !checks[k].passed) regressed.push(label);
     }
-    if (before && after && after.passed < before.passed) regressed.push(`passing tests dropped ${before.passed} → ${after.passed}`);
+    if (before && after && after.passed < before.passed) {
+      // Name what stopped passing, so the engineer knows what to restore.
+      const now = passingTests(checks.testCheck.output);
+      const lost = [...passingTests(baseline.testCheck.output)].filter((n) => !now.has(n));
+      regressed.push(`passing tests dropped ${before.passed} → ${after.passed}${lost.length
+        ? `; no longer passing (failing, or deleted or renamed): ${lost.slice(0, 8).map((n) => JSON.stringify(n)).join(", ")}` : ""}`);
+    }
   }
   out.push({ id: "no_regression", name: "No existing functionality broken", passed: regressed.length === 0,
     detail: regressed.length ? `Regressed: ${regressed.join(", ")}` : baseline ? "Everything that passed before still passes" : "No baseline (first run)" });

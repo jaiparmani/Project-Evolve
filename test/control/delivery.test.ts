@@ -493,6 +493,17 @@ test("new tests count when they run by name, even if a rewrite keeps the total f
   assert.equal(V.testRan("# Subtest: known tool routes return 200", "known tool routes return 200"), false);
 });
 
+test("a regression names the tests that stopped passing", () => {
+  const ok = (body: string) => ({ passed: true, ran: true, output: body });
+  const base = { typescriptCheck: ok(""), buildCheck: ok(""), testCheck: ok("ok 1 - health answers\nok 2 - home page renders (3.1ms)\nok 3 - notes list\nok 4 - skipped one # SKIP\n# tests 4\n# pass 3\n# fail 0") };
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["src/a.ts"], testFiles: ["test/router.test.mjs"], testCasesAdded: 1, testNames: ["tool pages"], substantive: true, patch: "+feature routing" };
+  const r = V.verifyChange({ diff, checks: { ...base, testCheck: ok("ok 1 - health answers\nok 2 - tool pages\n# tests 2\n# pass 2\n# fail 0") }, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature routing"] });
+  assert.equal(r.failure?.code, "regression");
+  assert.match(r.failure!.message, /dropped 3 → 2; no longer passing \(failing, or deleted or renamed\): "home page renders", "notes list"/);
+  assert.doesNotMatch(r.failure!.message, /health answers|skipped one/);
+  assert.deepEqual([...V.passingTests("✔ a (1ms)\n✖ b\nnot ok 3 - c\nok 4 - d")], ["a", "d"]);
+});
+
 test("analyseDiff records the names of added tests", () => {
   writeFileSync(join(repo.app, "test", "named.test.mjs"), 'import { test } from "node:test";\ntest("adds a card", () => {});\nit(`moves ${"x"} card`, () => {});\n');
   const d = V.analyseDiff(repo.app, git(repo.root, "rev-parse", "HEAD"));
@@ -811,6 +822,10 @@ test("runtime probe: really starts the app under /app/ and requests its pages", 
   writeFileSync(join(dir, "server.js"), `const http = require("http");
 http.createServer((req, res) => {
   if (req.url === "/health") return res.end("ok");
+  if (req.url === "/tools/a") { res.statusCode = 301; res.setHeader("Location", "/app/tools/a/"); return res.end(); }
+  if (req.url === "/tools/a/") return res.end("page a");
+  if (req.url === "/tools/gone/") { res.statusCode = 302; res.setHeader("Location", "/tools/nowhere/"); return res.end(); }
+  if (req.url === "/loop/") { res.statusCode = 301; res.setHeader("Location", "/loop/"); return res.end(); }
   if (req.url === "/broken") { console.error("Error: ENOENT: no such file, open 'views/broken.html' base=" + process.env.BASE_PATH); res.statusCode = 500; return res.end(); }
   res.statusCode = req.url === "/" ? 200 : 404; res.end();
 }).listen(Number(process.env.PORT));`);
@@ -819,6 +834,10 @@ http.createServer((req, res) => {
   assert.deepEqual(p.results.map((r) => [r.path, r.status]), [["/", 200], ["/broken", 500], ["/missing", 404]]);
   assert.deepEqual(brokenPaths(p).map((r) => r.path), ["/broken", "/missing"]);
   assert.match(p.log, /ENOENT.*broken\.html' base=\/app\//, "server stderr is captured, and it ran under /app/");
+  const r = await probeRuntime(dir, ["/tools/a", "/tools/gone/", "/loop/"]);
+  assert.deepEqual(r.results.map((x) => [x.path, x.status, x.finalPath ?? null]), [["/tools/a", 200, "/tools/a/"], ["/tools/gone/", 404, "/tools/nowhere/"], ["/loop/", null, "/loop/"]], "redirects are followed (an /app/ prefix is stripped); a page is judged by where it ends up");
+  assert.match(r.results[2].error!, /redirect loop/);
+  assert.deepEqual(brokenPaths(r).map((x) => x.path), ["/tools/gone/", "/loop/"]);
   const none = await probeRuntime(mkdtempSync(join(tmpdir(), "probe-")), ["/"]);
   assert.equal(none.ran, false);
 });

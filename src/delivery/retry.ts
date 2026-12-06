@@ -137,7 +137,7 @@ export function correctiveStrategy(f: ClassifiedFailure): string {
     case "build": return "Make the build pass: fix the failing build step shown in the output.";
     case "runtime": return "The built app does not work when it runs: a page errors or is missing. Read the server output shown with the failure (it has the real error, e.g. a file read relative to dist/ that tsc never copied), fix that cause, and make every listed path answer.";
     case "tests": return "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests.";
-    case "regression": return "An existing check that passed before now fails. Restore the broken behaviour while keeping the new feature.";
+    case "regression": return "An existing check that passed before now fails. Restore the broken behaviour while keeping the new feature. Tests named as no longer passing must pass again: if you deleted, renamed or replaced an existing test, put it back unchanged (it is the app's existing behaviour) and add new tests alongside it.";
     case "no_changes": return "The previous attempt produced no usable file changes. Produce concrete file changes for every planned file.";
     case "not_substantive": return "The previous attempt changed only documentation, config, styles or formatting. Implement the actual behaviour in source code.";
     case "missing_tests": return "Add test files that exercise the new behaviour (they must run under the app's test script) and make them pass.";
