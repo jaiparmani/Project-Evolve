@@ -796,6 +796,30 @@ test("R4. when every recovery path fails the iteration is BLOCKED with the evide
   });
 });
 
+test("R4b. unblocking gives a blocked milestone a fresh allowance and new attempt numbers", async () => {
+  await withEnv({ EVOLVE_SCOPE_REDUCE_AFTER: "2", EVOLVE_MAX_CORRECTIONS: "3", EVOLVE_ATTEMPTS_AFTER_REDUCE: "1" }, async () => {
+    const f = newFeature();
+    gw.reply(planReply(), compileFail(), testFail(), recoveryReply({
+      reduce: { title: "Tag notes", description: "tag/untag only", acceptance: ["Notes can be tagged and untagged"], files: { create: [], modify: [] }, remaining: { title: "Search", description: "", acceptance: [] } },
+    }), compileFail());
+    const blocked = await E.runDelivery("test", deps());
+    assert.equal(blocked.status, "BLOCKED", blocked.error);
+    const m = B.getMilestones(f.id)[0];
+    // A long failure history from earlier runs (past the lifetime cap), and a counter an older unblock reset to 0.
+    const ins = sqlite.prepare("INSERT INTO delivery_attempts (id, iteration_id, milestone_id, attempt, operation, status, failure_class, error, started_at) VALUES (?, ?, ?, ?, 'implement', 'failed', 'correctable', 'tests: old', ?)");
+    for (let i = 0; i < 20; i++) ins.run(`old-${i}`, blocked.iterationId, m.id, 100 + i, "2026-01-01T00:00:00.000Z");
+    B.unblockFeature(f.id);
+    sqlite.prepare("UPDATE milestones SET attempts = 0 WHERE id = ?").run(m.id);
+    assert.equal(B.getMilestones(f.id)[0].status, "pending");
+
+    gw.reply(goodImpl(), reviewReply());
+    const r = await E.runDelivery("test", deps());
+    assert.equal(r.status, "SUCCEEDED", r.error);
+    const a = sqlite.prepare("SELECT attempt FROM delivery_attempts WHERE iteration_id = ? AND operation = 'implement'").get(r.iterationId) as any;
+    assert.equal(a.attempt, 120, "numbering continues after the highest recorded attempt");
+  });
+});
+
 test("R5. a page that answers 500 in the running app fails the runtime gate; the server's own error reaches the engineer", async () => {
   newFeature();
   let n = 0;

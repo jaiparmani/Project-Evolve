@@ -41,6 +41,8 @@ try {
 try {
   const cols = new Set((sqlite.prepare("PRAGMA table_info(milestones)").all() as Array<{ name: string }>).map((c) => c.name));
   if (cols.size && !cols.has("scope_reduced")) sqlite.exec("ALTER TABLE milestones ADD COLUMN scope_reduced INTEGER DEFAULT 0");
+  // milestones.unblocked_at: an operator unblocked it; failures before this no longer count towards blocking it.
+  if (cols.size && !cols.has("unblocked_at")) sqlite.exec("ALTER TABLE milestones ADD COLUMN unblocked_at TEXT");
 } catch (e) {
   console.warn("milestones migration failed:", (e as Error).message);
 }

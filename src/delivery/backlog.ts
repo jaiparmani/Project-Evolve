@@ -217,7 +217,9 @@ export function updateMilestone(id: string, patch: Partial<Pick<MilestoneRow,
 
 /** Take the next attempt number for a milestone (persisted, survives restarts). */
 export function nextAttempt(milestoneId: string): number {
-  return (sqlite.prepare("UPDATE milestones SET attempts = attempts + 1, status = CASE WHEN status = 'pending' THEN 'in_progress' ELSE status END, updated_at = ? WHERE id = ? RETURNING attempts")
+  // Never reuse a recorded attempt number (a counter reset by an older unblock would collide).
+  return (sqlite.prepare(`UPDATE milestones SET attempts = max(attempts, coalesce((SELECT max(attempt) FROM delivery_attempts WHERE milestone_id = milestones.id), 0)) + 1,
+    status = CASE WHEN status = 'pending' THEN 'in_progress' ELSE status END, updated_at = ? WHERE id = ? RETURNING attempts`)
     .get(now(), milestoneId) as { attempts: number }).attempts;
 }
 
@@ -276,7 +278,10 @@ export function blockMilestone(id: string, reason: string) {
 
 /** Let a blocked feature be picked again (operator action); its blocked milestones restart. */
 export function unblockFeature(id: string) {
-  sqlite.prepare("UPDATE milestones SET status = 'pending', attempts = 0 WHERE feature_id = ? AND status = 'blocked'").run(id);
+  // Attempt numbers keep counting (each one is recorded once); the blocking allowance starts afresh.
+  const at = now();
+  sqlite.prepare("UPDATE milestones SET status = 'pending', unblocked_at = ? WHERE feature_id = ? AND status = 'blocked'").run(at, id);
+  sqlite.prepare("UPDATE milestones SET unblocked_at = ? WHERE feature_id = ? AND status IN ('pending', 'in_progress')").run(at, id);
   setFeatureStatus(id, getMilestones(id).length ? "planned" : "proposed");
 }
 

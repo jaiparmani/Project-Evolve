@@ -180,7 +180,9 @@ function finishAttempt(id: string, status: "succeeded" | "failed" | "retrying", 
 function correctableFailures(milestoneId: string): number {
   // A reply with no usable changes (a free model answering with prose) says nothing about the
   // milestone, so it doesn't count towards blocking it.
-  return (sqlite.prepare("SELECT count(*) AS n FROM delivery_attempts WHERE milestone_id = ? AND status = 'failed' AND failure_class = 'correctable' AND coalesce(error, '') NOT LIKE 'no_changes:%'").get(milestoneId) as { n: number }).n;
+  // An operator unblocking the milestone starts a fresh allowance: only failures after that count.
+  return (sqlite.prepare(`SELECT count(*) AS n FROM delivery_attempts WHERE milestone_id = ? AND status = 'failed' AND failure_class = 'correctable' AND coalesce(error, '') NOT LIKE 'no_changes:%'
+    AND started_at > coalesce((SELECT unblocked_at FROM milestones WHERE id = ?), '')`).get(milestoneId, milestoneId) as { n: number }).n;
 }
 
 function attemptHistory(milestoneId: string): string[] {
