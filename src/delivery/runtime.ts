@@ -13,7 +13,11 @@ import { resolve } from "path";
 import { createServer } from "net";
 import { childEnv } from "../core/child-env.js";
 
-export interface RuntimeResult { path: string; status: number | null; error?: string; /** Where a redirect led, if it did. */ finalPath?: string }
+export interface RuntimeResult {
+  path: string; status: number | null; error?: string;
+  /** Where a redirect led, if it did. */ finalPath?: string;
+  /** Template placeholders left unfilled in the served page, e.g. "{{title}}". */ unfilled?: string[];
+}
 export interface RuntimeProbe {
   ran: boolean;
   /** Why it could not run (no server entry, did not start). */
@@ -49,11 +53,19 @@ async function freePort(): Promise<number> {
   return new Promise((r, j) => { const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => r(p)); }); s.on("error", j); });
 }
 
-function request(port: number, path: string, timeoutMs: number): Promise<{ status: number | null; location?: string }> {
+const MAX_BODY = 512_000;
+
+function request(port: number, path: string, timeoutMs: number): Promise<{ status: number | null; location?: string; body?: string }> {
   return new Promise((r) => {
     const req = http.get({ host: "127.0.0.1", port, path, timeout: timeoutMs }, (res) => {
-      res.resume();
-      r({ status: res.statusCode ?? null, location: typeof res.headers.location === "string" ? res.headers.location : undefined });
+      const status = res.statusCode ?? null;
+      const location = typeof res.headers.location === "string" ? res.headers.location : undefined;
+      if (!/text\/html/i.test(String(res.headers["content-type"] ?? ""))) { res.resume(); return r({ status, location }); }
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c: string) => { if (body.length < MAX_BODY) body += c; });
+      res.on("end", () => r({ status, location, body }));
+      res.on("error", () => r({ status, location, body }));
     });
     req.on("error", () => r({ status: null }));
     req.on("timeout", () => { req.destroy(); r({ status: null }); });
@@ -75,9 +87,12 @@ export async function fetchPage(port: number, path: string, timeoutMs = 8000): P
   for (let hop = 0; hop <= 5; hop++) {
     if (seen.has(cur)) return { path, status: null, error: `redirect loop: ${[...seen, cur].join(" → ")}`, finalPath: cur };
     seen.add(cur);
-    const { status, location } = await request(port, cur, timeoutMs);
+    const { status, location, body } = await request(port, cur, timeoutMs);
     if (status === null) return { path, status, error: "no response", ...(cur !== path ? { finalPath: cur } : {}) };
-    if (status < 300 || status >= 400 || !location) return { path, status, ...(cur !== path ? { finalPath: cur } : {}) };
+    if (status < 300 || status >= 400 || !location) {
+      const unfilled = status < 300 && body ? unfilledPlaceholders(body) : [];
+      return { path, status, ...(cur !== path ? { finalPath: cur } : {}), ...(unfilled.length ? { unfilled } : {}) };
+    }
     let next: URL;
     try { next = new URL(location, `http://127.0.0.1:${port}${cur}`); } catch { return { path, status, error: `bad redirect: ${location}` }; }
     const local = next.host === `127.0.0.1:${port}` || next.hostname === "localhost";
@@ -120,7 +135,31 @@ export async function probeRuntime(dir: string, paths: string[], opts: { startMs
   }
 }
 
-/** A path counts as broken when it errors (5xx / no answer), or a page path is missing (404). */
+/**
+ * Template placeholders a page was served with ({{title}}, {{ user.name }}, <%= x %>):
+ * the server rendered it without filling them in. Inside <script> they may be a
+ * client-side template, so scripts are left out.
+ */
+export function unfilledPlaceholders(html: string): string[] {
+  const visible = html.replace(/<script[\s\S]*?<\/script>/gi, "");
+  const found = new Set<string>();
+  for (const m of visible.matchAll(/\{\{\{?\s*[\w.$-]+\s*\}?\}\}|<%=?\s*[\w.$-]+\s*%>/g)) {
+    found.add(m[0]);
+    if (found.size >= 5) break;
+  }
+  return [...found];
+}
+
+/** How a path is broken, or null when it works. A path broken the same way before a change doesn't block it. */
+export function breakage(r: RuntimeResult): "down" | "error" | "missing" | "unfilled" | null {
+  if (r.status === null) return "down";
+  if (r.status >= 500) return "error";
+  if (r.status === 404 && !r.path.startsWith("/api/")) return "missing";
+  if (r.unfilled?.length) return "unfilled";
+  return null;
+}
+
+/** A path counts as broken when it errors (5xx / no answer), a page path is missing (404), or the page has unfilled placeholders. */
 export function brokenPaths(probe: RuntimeProbe): RuntimeResult[] {
-  return probe.results.filter((r) => r.status === null || r.status >= 500 || (r.status === 404 && !r.path.startsWith("/api/")));
+  return probe.results.filter((r) => breakage(r) !== null);
 }

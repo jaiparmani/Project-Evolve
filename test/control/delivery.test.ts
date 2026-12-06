@@ -504,6 +504,20 @@ test("a regression names the tests that stopped passing", () => {
   assert.deepEqual([...V.passingTests("✔ a (1ms)\n✖ b\nnot ok 3 - c\nok 4 - d")], ["a", "d"]);
 });
 
+test("a page served with unfilled template placeholders fails the runtime check, unless it already did", () => {
+  const ok = (body: string) => ({ passed: true, ran: true, output: body });
+  const base = { typescriptCheck: ok(""), buildCheck: ok(""), testCheck: ok("ok 1 - a\n# tests 1\n# pass 1\n# fail 0") };
+  const after = { ...base, testCheck: ok("ok 1 - a\nok 2 - tool pages\n# tests 2\n# pass 2\n# fail 0") };
+  const diff = { files: [], sourceLines: 40, sourceFiles: ["src/a.ts"], testFiles: ["test/router.test.mjs"], testCasesAdded: 1, testNames: ["tool pages"], substantive: true, patch: "+feature tools layout" };
+  const raw = { ran: true, started: true, results: [{ path: "/", status: 200 }, { path: "/tools/calculator/", status: 200, unfilled: ["{{title}}"] }], log: "" };
+  const clean = { ran: true, started: true, results: [{ path: "/", status: 200 }, { path: "/tools/calculator/", status: 404 }], log: "" };
+  const r = V.verifyChange({ diff, checks: after, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature tools layout"], runtime: raw, baselineRuntime: clean });
+  assert.equal(r.failure?.code, "runtime");
+  assert.match(r.failure!.message, /GET \/tools\/calculator\/ → 200 but the page was served with unfilled template placeholders: \{\{title\}\}/);
+  const already = V.verifyChange({ diff, checks: after, baseline: base, plannedFiles: ["src/a.ts"], goalTexts: ["feature tools layout"], runtime: raw, baselineRuntime: raw });
+  assert.equal(already.checks.find((c) => c.id === "runtime")!.passed, true, "a placeholder that was already there doesn't block an unrelated change");
+});
+
 test("analyseDiff records the names of added tests", () => {
   writeFileSync(join(repo.app, "test", "named.test.mjs"), 'import { test } from "node:test";\ntest("adds a card", () => {});\nit(`moves ${"x"} card`, () => {});\n');
   const d = V.analyseDiff(repo.app, git(repo.root, "rev-parse", "HEAD"));
@@ -849,6 +863,8 @@ http.createServer((req, res) => {
   if (req.url === "/tools/a") { res.statusCode = 301; res.setHeader("Location", "/app/tools/a/"); return res.end(); }
   if (req.url === "/tools/a/") return res.end("page a");
   if (req.url === "/tools/gone/") { res.statusCode = 302; res.setHeader("Location", "/tools/nowhere/"); return res.end(); }
+  if (req.url === "/tools/raw/") { res.setHeader("Content-Type", "text/html"); return res.end("<title>Tool – {{title}}</title><h1>{{ heading }}</h1><script>const t = '{{client}}';</script>"); }
+  if (req.url === "/tools/ok/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); return res.end("<title>Tool – Calculator</title><script>const tpl = '{{name}}';</script><p>Calculator</p>"); }
   if (req.url === "/loop/") { res.statusCode = 301; res.setHeader("Location", "/loop/"); return res.end(); }
   if (req.url === "/broken") { console.error("Error: ENOENT: no such file, open 'views/broken.html' base=" + process.env.BASE_PATH); res.statusCode = 500; return res.end(); }
   res.statusCode = req.url === "/" ? 200 : 404; res.end();
@@ -862,6 +878,10 @@ http.createServer((req, res) => {
   assert.deepEqual(r.results.map((x) => [x.path, x.status, x.finalPath ?? null]), [["/tools/a", 200, "/tools/a/"], ["/tools/gone/", 404, "/tools/nowhere/"], ["/loop/", null, "/loop/"]], "redirects are followed (an /app/ prefix is stripped); a page is judged by where it ends up");
   assert.match(r.results[2].error!, /redirect loop/);
   assert.deepEqual(brokenPaths(r).map((x) => x.path), ["/tools/gone/", "/loop/"]);
+  const t = await probeRuntime(dir, ["/tools/raw/", "/tools/ok/"]);
+  assert.deepEqual(t.results[0].unfilled, ["{{title}}", "{{ heading }}"], "placeholders in a served page are caught; ones inside <script> are not");
+  assert.equal(t.results[1].unfilled, undefined);
+  assert.deepEqual(brokenPaths(t).map((x) => x.path), ["/tools/raw/"]);
   const none = await probeRuntime(mkdtempSync(join(tmpdir(), "probe-")), ["/"]);
   assert.equal(none.ran, false);
 });

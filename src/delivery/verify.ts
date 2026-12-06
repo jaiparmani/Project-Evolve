@@ -10,7 +10,7 @@
 import { execFileSync } from "child_process";
 import type { Checks } from "../agents/critic.js";
 import { correctable, rootCause, type ClassifiedFailure } from "./retry.js";
-import { brokenPaths, type RuntimeProbe } from "./runtime.js";
+import { breakage, brokenPaths, type RuntimeProbe } from "./runtime.js";
 
 export type FileKind = "source" | "test" | "style" | "docs" | "config" | "lockfile" | "generated" | "other";
 
@@ -263,13 +263,14 @@ export function verifyChange(input: {
   // Only paths that work on the untouched code (or are new) can block.
   if (input.runtime && input.runtime.ran) {
     const rt = input.runtime;
-    const wasBroken = new Set(input.baselineRuntime?.started ? brokenPaths(input.baselineRuntime).map((r) => r.path) : []);
-    const broken = rt.started ? brokenPaths(rt).filter((r) => !wasBroken.has(r.path)) : [];
+    // A page that was missing before and now crashes, or is served half-rendered, is new breakage.
+    const wasBroken = new Set(input.baselineRuntime?.started ? brokenPaths(input.baselineRuntime).map((r) => `${r.path} ${breakage(r)}`) : []);
+    const broken = rt.started ? brokenPaths(rt).filter((r) => !wasBroken.has(`${r.path} ${breakage(r)}`)) : [];
     const ok = rt.started ? broken.length === 0 : !!(input.baselineRuntime && input.baselineRuntime.ran && !input.baselineRuntime.started);
     const serverLog = rootCause(rt.log, 30);
     out.push({ id: "runtime", name: "Runs and serves its pages", passed: ok,
       detail: !rt.started ? `The app did not start: ${rt.reason}\n${serverLog}`
-        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.finalPath ? `redirected to ${r.finalPath} → ` : ""}${r.status ?? r.error}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
+        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.finalPath ? `redirected to ${r.finalPath} → ` : ""}${r.status ?? r.error}${r.unfilled?.length ? ` but the page was served with unfilled template placeholders: ${r.unfilled.join(", ")} (fill them in on the server before sending the page)` : ""}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
         : `Started; ${rt.results.map((r) => `${r.path}${r.finalPath ? ` → ${r.finalPath}` : ""} ${r.status}`).join(", ")}` });
     if (!ok) fail(correctable("runtime", out[out.length - 1].detail));
   }
