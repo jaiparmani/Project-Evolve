@@ -25,11 +25,20 @@ function getBasePath(): string {
   return normaliseBase(process.env.BASE_PATH || "/");
 }
 
+/** Human-readable titles for each tool, used to fill the {{title}} placeholder. */
+const TOOL_TITLES: Record<string, string> = {
+  overview: "Overview",
+  calculator: "Calculator",
+  pomodoro: "Pomodoro Timer",
+  notes: "Notes",
+};
+
 /**
  * Send a page fragment wrapped with the shared layout.
  * The layout contains a "{{content}}" placeholder that will be replaced by the
- * fragment HTML. Additionally the navigation link that corresponds to the
- * current tool receives the "active" CSS class.
+ * fragment HTML and a "{{title}}" placeholder replaced by the tool title.
+ * Additionally the navigation link that corresponds to the current tool
+ * receives the "active" CSS class.
  */
 function sendPageWithLayout(res: Response, pagePath: string, toolName: string): void {
   const viewsDir = getViewsDir();
@@ -39,6 +48,9 @@ function sendPageWithLayout(res: Response, pagePath: string, toolName: string): 
 
   // Insert the page fragment into the layout.
   let html = layout.replace("{{content}}", page);
+
+  // Fill the page title placeholder.
+  html = html.replace("{{title}}", TOOL_TITLES[toolName] || toolName);
 
   // Inject <base href> if the layout does not already contain one.
   // The base path comes from BASE_PATH env (defaults to "/") so the app
@@ -57,6 +69,14 @@ function sendPageWithLayout(res: Response, pagePath: string, toolName: string): 
 }
 
 const router = express.Router();
+
+// Redirect /tools (no trailing slash) to /tools/ so relative URLs resolve.
+router.get("/tools", (req: Request, res: Response) => {
+  if (!req.originalUrl.split("?")[0].endsWith("/")) {
+    return res.redirect(301, "tools/");
+  }
+  res.redirect(301, "tools/overview/");
+});
 
 router.get("/tools/:tool/", (req: Request, res: Response) => {
   const tool = String(req.params.tool);
