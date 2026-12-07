@@ -62,6 +62,19 @@ app.get("/tools/calculator/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "calculator.html"), "Calculator");
 });
 
+// Added routes for the newly created tools
+app.get("/tools/todos/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "todos.html"), "Todos");
+});
+
+app.get("/tools/pomodoro/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "pomodoro.html"), "Pomodoro");
+});
+
+app.get("/tools/json-formatter/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "json-formatter.html"), "JSON Formatter");
+});
+
 // Health check endpoint
 app.get("/health", (req: Request, res: Response) => {
   res.json({ status: "ok", version: "0.1.0", timestamp: new Date().toISOString() });
