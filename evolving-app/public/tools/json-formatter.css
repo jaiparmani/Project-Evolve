@@ -1,0 +1,10 @@
+#json-input {
+  width: 100%;
+  font-family: monospace;
+}
+
+#json-output {
+  background: #f8f8f8;
+  padding: 1rem;
+  white-space: pre-wrap;
+}
