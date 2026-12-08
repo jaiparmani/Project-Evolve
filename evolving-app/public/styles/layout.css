@@ -29,3 +29,29 @@ nav a.active {
 main {
   padding: 2rem;
 }
+
+/* Hamburger button – hidden on larger screens */
+#nav-toggle {
+  display: none;
+  background: none;
+  border: none;
+  color: #fff;
+  font-size: 1.5rem;
+}
+
+/* Responsive adjustments */
+@media (max-width: 600px) {
+  #nav-toggle {
+    display: block;
+  }
+  nav ul {
+    flex-direction: column;
+    display: none;
+    align-items: flex-start;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+  }
+  nav ul.open {
+    display: flex;
+  }
+}
