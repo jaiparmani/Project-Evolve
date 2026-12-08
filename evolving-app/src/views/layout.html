@@ -7,14 +7,15 @@
 </head>
 <body>
   <header>
-    <nav>
+    <nav role="navigation" aria-label="Main navigation">
+      <button id="nav-toggle" aria-label="Toggle navigation" aria-expanded="false">☰</button>
       <ul>
-        <li><a href="tools/overview/" id="nav-overview">Overview</a></li>
-        <li><a href="tools/calculator/" id="nav-calculator">Calculator</a></li>
-        <li><a href="tools/pomodoro/" id="nav-pomodoro">Pomodoro</a></li>
-        <li><a href="tools/notes/" id="nav-notes">Notes</a></li>
-        <li><a href="tools/todos/" id="nav-todos">Todos</a></li>
-        <li><a href="tools/json-formatter/" id="nav-json-formatter">JSON Formatter</a></li>
+        <li><a href="tools/overview/" id="nav-overview" aria-current="false">Overview</a></li>
+        <li><a href="tools/calculator/" id="nav-calculator" aria-current="false">Calculator</a></li>
+        <li><a href="tools/pomodoro/" id="nav-pomodoro" aria-current="false">Pomodoro</a></li>
+        <li><a href="tools/notes/" id="nav-notes" aria-current="false">Notes</a></li>
+        <li><a href="tools/todos/" id="nav-todos" aria-current="false">Todos</a></li>
+        <li><a href="tools/json-formatter/" id="nav-json-formatter" aria-current="false">JSON Formatter</a></li>
       </ul>
     </nav>
   </header>
@@ -24,5 +25,6 @@
   <footer>
     <p>© 2026 MyApp</p>
   </footer>
+  <script src="tools/nav.js"></script>
 </body>
 </html>
