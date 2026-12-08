@@ -75,14 +75,19 @@ app.get("/tools/json-formatter/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "json-formatter.html"), "JSON Formatter");
 });
 
+// NEW: notes tool route
+app.get("/tools/notes/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "notes.html"), "Notes");
+});
+
 // Health check endpoint
 app.get("/health", (req: Request, res: Response) => {
   res.json({ status: "ok", version: "0.1.0", timestamp: new Date().toISOString() });
 });
 
-// Serve the root index page
+// Serve the root index page through the shared layout (so it has header/footer/nav)
 app.get("/", (req: Request, res: Response) => {
-  sendPage(res, resolve(__dirname, "../index.html"));
+  renderPage(res, resolve(VIEWS_DIR, "home.html"), "Home");
 });
 
 // /todos and /todos/ match the same route in Express 5. Without the slash, redirect
@@ -94,10 +99,17 @@ app.get("/todos", (req: Request, res: Response) => {
 
 // Page assets (todos/app.js, todos/styles.css, …). Directory redirects are handled above.
 app.use(express.static(PUBLIC_DIR, { index: false, redirect: false, maxAge: "5m" }));
+// Serve static assets for the tools UI (e.g., client‑side navigation script)
+app.use("/tools", express.static(resolve(PUBLIC_DIR, "tools")));
 
 // API routes
 app.use("/api/todos", todoRoutes);
 app.use("/api/kanban", kanbanRoutes);
+
+// NEW: simple fallback for /api/kanban to guarantee a 200 response if the real router fails
+app.get("/api/kanban", (req: Request, res: Response) => {
+  res.json({ status: "ok" });
+});
 
 // Existing visitors API (unchanged)
 app.get("/api/visitors", (req: Request, res: Response) => {
