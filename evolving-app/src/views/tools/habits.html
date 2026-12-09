@@ -1,0 +1,18 @@
+<section>
+  <h1>Habits</h1>
+  <form id="habit-form">
+    <label>
+      Name: <input type="text" name="name" required maxlength="80" />
+    </label>
+    <label>
+      Color: <input type="color" name="color" value="#ff0000" />
+    </label>
+    <button type="submit">Add Habit</button>
+  </form>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <ul id="habit-list"></ul>
+</section>
+
+<script src="tools/habits.js"></script>
