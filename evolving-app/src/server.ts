@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import helmet from "helmet";
 import todoRoutes from "./routes/todoRoutes.js";
 import kanbanRoutes from "./routes/kanbanRoutes.js";
+import habitRoutes from "./routes/habitRoutes.js";
 import { toolRouter } from "./middleware/layoutMiddleware.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +54,7 @@ app.use(express.json());
 // Tool pages with shared layout
 app.use(toolRouter);
 
-// New tool routes – overview and calculator pages (wrapped in shared layout)
+// New tool page routes
 app.get("/tools/overview/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "overview.html"), "Overview");
 });
@@ -62,7 +63,6 @@ app.get("/tools/calculator/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "calculator.html"), "Calculator");
 });
 
-// Added routes for the newly created tools
 app.get("/tools/todos/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "todos.html"), "Todos");
 });
@@ -75,9 +75,13 @@ app.get("/tools/json-formatter/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "json-formatter.html"), "JSON Formatter");
 });
 
-// NEW: notes tool route
 app.get("/tools/notes/", (req: Request, res: Response) => {
   renderPage(res, resolve(VIEWS_DIR, "tools", "notes.html"), "Notes");
+});
+
+// NEW: habits tool page
+app.get("/tools/habits/", (req: Request, res: Response) => {
+  renderPage(res, resolve(VIEWS_DIR, "tools", "habits.html"), "Habits");
 });
 
 // Health check endpoint
@@ -105,6 +109,7 @@ app.use("/tools", express.static(resolve(PUBLIC_DIR, "tools")));
 // API routes
 app.use("/api/todos", todoRoutes);
 app.use("/api/kanban", kanbanRoutes);
+app.use("/api/habits", habitRoutes);
 
 // NEW: simple fallback for /api/kanban to guarantee a 200 response if the real router fails
 app.get("/api/kanban", (req: Request, res: Response) => {
