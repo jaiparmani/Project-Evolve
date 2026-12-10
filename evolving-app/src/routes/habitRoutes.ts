@@ -1,11 +1,19 @@
 import { Router, Request, Response } from "express";
 import { addHabit, getAll, deleteHabit, toggleCompletion } from "../habits/store.js";
+import { computeStreaks } from "../habits/streak.js";
 
 const router = Router();
 
+function augmentHabit(habit: any) {
+  const today = new Date().toISOString().slice(0, 10);
+  const { currentStreak, bestStreak } = computeStreaks(habit.completions ?? [], today);
+  return { ...habit, currentStreak, bestStreak };
+}
+
 // GET /api/habits – list all habits
 router.get("/", (req: Request, res: Response) => {
-  res.json(getAll());
+  const habits = getAll().map(augmentHabit);
+  res.json(habits);
 });
 
 // POST /api/habits – create a new habit
@@ -22,7 +30,7 @@ router.post("/", (req: Request, res: Response) => {
     ? color.trim()
     : "#" + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0");
   const habit = addHabit(trimmed, habitColor);
-  res.status(201).json(habit);
+  res.status(201).json(augmentHabit(habit));
 });
 
 // DELETE /api/habits/:id – delete a habit
@@ -62,7 +70,7 @@ router.post("/:id/toggle", (req: Request, res: Response) => {
   if (!habit) {
     return res.status(404).json({ error: "Habit not found" });
   }
-  res.json(habit);
+  res.json(augmentHabit(habit));
 });
 
 export default router;
