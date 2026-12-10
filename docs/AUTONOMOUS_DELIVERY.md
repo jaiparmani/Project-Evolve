@@ -64,6 +64,18 @@ All ten must pass for SUCCEEDED:
 9. **Committed:** merged with `--no-ff`.
 10. **Results persisted.**
 
+**Runs and works in a browser** (runtime gate) loads each page the way a browser does: every `<script src>` and
+stylesheet must load with the right content type, element ids a script looks up (`getElementById`, `querySelector("#x")`)
+must exist in the page, GET APIs a script calls with a fixed URL must answer, and a page the milestone adds must be
+linked from the navigation or home page. Pages linked from the home page's navigation are probed too, so breaking
+another page counts. Problems that existed before the change don't block. (Added after every tool page shipped
+with scripts that 404'd: `/tools/:tool/` matched `/tools/x.js` in Express 5. Unit tests and the diff review both passed.)
+
+**Works for a user (QA agent, `src/agents/qa.ts`)** runs after the code review approves. It reads the *running* app
+(served HTML, loaded scripts with their status, API responses), walks each acceptance criterion as a user journey and
+rejects only with concrete, quoted evidence (`user_acceptance` failure → correction). One `review`-budget request;
+an unreadable reply does not block. `EVOLVE_QA_AGENT=false` turns it off.
+
 There is also an extra static check, **Works under the /app mount**: added client-side code must not use
 root-absolute URLs (`fetch("/api/x")`, `href="/todos"`). The child app runs behind `/app/`, so those would
 reach the control room instead of the child's own server.
@@ -74,8 +86,8 @@ The control room builds the child app (`npm install --include=dev`, `npm run bui
 (`dist/server.js`) on `DEPLOY_PORT`, with `BASE_PATH=/app/` (`src/deploy/child-app.ts`). `/app/*` is proxied to it,
 including its `/api/*`. Pages get `<base href="/app/">`, so their relative URLs resolve under the mount. The child
 starts at boot, restarts after a crash (at most 5 times in 10 minutes), and `/app` falls back to static files
-while it is down. A delivery merges and pushes code but does not restart the running child unless
-`EVOLVE_AUTO_DEPLOY=true`; **Delivery → Deploy** (`POST /api/delivery/deploy`) rebuilds and restarts it.
+while it is down. A delivery merges, pushes, then rebuilds and restarts the running child (`EVOLVE_AUTO_DEPLOY`, on by
+default: a delivery that isn't live hasn't reached users; set `false` to gate it). **Delivery → Deploy** (`POST /api/delivery/deploy`) rebuilds and restarts it.
 Set `EVOLVE_CHILD_SERVER=false` to keep the old static-only serving.
 
 When the code gates pass but review or acceptance keeps failing, the result is
@@ -161,7 +173,8 @@ never reported as success.
 | `EVOLVE_RUNTIME_CHECK` | on | `false` skips the runtime evidence gate |
 | `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
-| `EVOLVE_AUTO_DEPLOY` | `false` | Production deploy stays gated. Use Delivery → Deploy in the dashboard |
+| `EVOLVE_AUTO_DEPLOY` | `true` | Rebuild and restart the child app after each delivery. `false` gates it behind Delivery → Deploy |
+| `EVOLVE_QA_AGENT` | on | `false` skips the QA agent (the runtime gate still runs) |
 | `EVOLVE_ITERATION_MINUTES` | 90 | Wall-clock limit per iteration |
 | `EVOLVE_MAX_CYCLES_PER_DAY` | 1 | Scheduled runs per UTC day (0 = no limit). Retries of that run and manual runs don't count. Change it live with `PUT /api/scheduler {"maxRunsPerDay": n}` |
 | `EVOLVE_AGENT_TIMEOUT_SECONDS` | 300 | Timeout for plan and review calls |

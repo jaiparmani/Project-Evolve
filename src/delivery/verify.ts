@@ -10,7 +10,7 @@
 import { execFileSync } from "child_process";
 import type { Checks } from "../agents/critic.js";
 import { correctable, rootCause, type ClassifiedFailure } from "./retry.js";
-import { breakage, brokenPaths, type RuntimeProbe } from "./runtime.js";
+import { problemKeys, type RuntimeProbe } from "./runtime.js";
 
 export type FileKind = "source" | "test" | "style" | "docs" | "config" | "lockfile" | "generated" | "other";
 
@@ -264,15 +264,21 @@ export function verifyChange(input: {
   // Only paths that work on the untouched code (or are new) can block.
   if (input.runtime && input.runtime.ran) {
     const rt = input.runtime;
-    // A page that was missing before and now crashes, or is served half-rendered, is new breakage.
-    const wasBroken = new Set(input.baselineRuntime?.started ? brokenPaths(input.baselineRuntime).map((r) => `${r.path} ${breakage(r)}`) : []);
-    const broken = rt.started ? brokenPaths(rt).filter((r) => !wasBroken.has(`${r.path} ${breakage(r)}`)) : [];
+    // A page that was missing before and now crashes, is served half-rendered, or
+    // loads scripts that fail in the browser, is new breakage. Pre-existing problems don't block.
+    const wasBroken = new Set(input.baselineRuntime?.started ? input.baselineRuntime.results.flatMap(problemKeys) : []);
+    const broken = rt.started ? rt.results.map((r) => ({ r, keys: problemKeys(r).filter((k) => !wasBroken.has(k)) })).filter((x) => x.keys.length) : [];
     const ok = rt.started ? broken.length === 0 : !!(input.baselineRuntime && input.baselineRuntime.ran && !input.baselineRuntime.started);
     const serverLog = rootCause(rt.log, 30);
-    out.push({ id: "runtime", name: "Runs and serves its pages", passed: ok,
+    const describe = ({ r, keys }: { r: RuntimeProbe["results"][number]; keys: string[] }) => {
+      const head = `GET ${r.path} → ${r.finalPath ? `redirected to ${r.finalPath} → ` : ""}${r.status ?? r.error}${r.unfilled?.length ? ` but the page was served with unfilled template placeholders: ${r.unfilled.join(", ")} (fill them in on the server before sending the page)` : ""}`;
+      const extra = keys.map((k) => k.slice(r.path.length + 1)).filter((k) => !["down", "error", "missing", "unfilled"].includes(k));
+      return extra.length ? `${head}, but in a browser:\n${extra.map((e) => `  - ${e}`).join("\n")}` : head;
+    };
+    out.push({ id: "runtime", name: "Runs and works in a browser", passed: ok,
       detail: !rt.started ? `The app did not start: ${rt.reason}\n${serverLog}`
-        : broken.length ? `Requests to the running app failed:\n${broken.map((r) => `GET ${r.path} → ${r.finalPath ? `redirected to ${r.finalPath} → ` : ""}${r.status ?? r.error}${r.unfilled?.length ? ` but the page was served with unfilled template placeholders: ${r.unfilled.join(", ")} (fill them in on the server before sending the page)` : ""}`).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
-        : `Started; ${rt.results.map((r) => `${r.path}${r.finalPath ? ` → ${r.finalPath}` : ""} ${r.status}`).join(", ")}` });
+        : broken.length ? `Requests to the running app failed:\n${broken.map(describe).join("\n")}${rt.log.trim() ? `\nServer output:\n${serverLog}` : ""}`
+        : `Started; ${rt.results.map((r) => `${r.path}${r.finalPath ? ` → ${r.finalPath}` : ""} ${r.status}${r.snapshot ? ` (${r.snapshot.assets.length} assets ok)` : ""}`).join(", ")}` });
     if (!ok) fail(correctable("runtime", out[out.length - 1].detail));
   }
 
@@ -331,5 +337,5 @@ export function addReview(report: VerificationReport, review: { approved: boolea
 
 /** The deterministic gates (everything except review/acceptance) all passed. */
 export function gatesPassed(r: VerificationReport): boolean {
-  return r.checks.filter((c) => !["reviewed", "acceptance"].includes(c.id)).every((c) => c.passed);
+  return r.checks.filter((c) => !["reviewed", "acceptance", "user_acceptance"].includes(c.id)).every((c) => c.passed);
 }

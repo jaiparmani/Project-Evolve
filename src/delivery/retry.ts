@@ -135,7 +135,7 @@ export function correctiveStrategy(f: ClassifiedFailure): string {
   switch (f.code) {
     case "compile": return "Fix the type and syntax errors listed. Change only what the errors point at; do not rewrite unrelated code.";
     case "build": return "Make the build pass: fix the failing build step shown in the output.";
-    case "runtime": return "The built app does not work when it runs: a page errors or is missing. Read the server output shown with the failure (it has the real error, e.g. a file read relative to dist/ that tsc never copied), fix that cause, and make every listed path answer.";
+    case "runtime": return "The built app does not work when it runs: a page errors or is missing. Read the server output shown with the failure (it has the real error, e.g. a file read relative to dist/ that tsc never copied), fix that cause, and make every listed path answer. If a script or stylesheet does not load, find what intercepts it (a route like /tools/:tool/ also matches /tools/x.js in Express 5: call next() for anything that isn't a page) and fix that. If a script looks up an element id the page lacks, make the HTML and the script agree. If a new page is unlinked, add it to the shared navigation in the layout.";
     case "tests": return "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests.";
     case "regression": return "An existing check that passed before now fails. Restore the broken behaviour while keeping the new feature. Tests named as no longer passing must pass again: if you deleted, renamed or replaced an existing test, put it back unchanged (it is the app's existing behaviour) and add new tests alongside it.";
     case "no_changes": return "The previous attempt produced no usable file changes. Produce concrete file changes for every planned file.";
@@ -143,6 +143,7 @@ export function correctiveStrategy(f: ClassifiedFailure): string {
     case "missing_tests": return "Add test files that exercise the new behaviour (they must run under the app's test script) and make them pass.";
     case "irrelevant": return "The changes did not touch the planned area. Implement the milestone in the planned files.";
     case "review_rejected": return "Address every issue the reviewer raised; cite how each one is fixed.";
+    case "user_acceptance": return "QA tested the running app as a user and found blockers. Fix each one at the cause, using the evidence and the suggested fix, and add a test that would have caught it (e.g. request the page's script and assert 200).";
     case "acceptance": return "Complete every acceptance criterion still failing; do not stop at a partial implementation.";
     case "absolute_urls": return "The app runs under /app/ with <base href=\"/app/\">: replace every absolute URL listed (\"/api/x\", \"/todos\") with a relative one (\"api/x\", \"todos/\"). Never write a <base> tag: the server inserts it.";
     case "missing_dependency": return "Do not use packages that are not installed: implement with the app's existing dependencies or Node built-ins.";

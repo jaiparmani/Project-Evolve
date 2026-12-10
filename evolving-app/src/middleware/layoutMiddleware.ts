@@ -3,7 +3,7 @@ import express from "express";
 import { resolve, dirname } from "path";
 import { readFileSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
-import type { Request, Response } from "express";
+import type { Request, Response, NextFunction } from "express";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +31,7 @@ const TOOL_TITLES: Record<string, string> = {
   calculator: "Calculator",
   pomodoro: "Pomodoro Timer",
   notes: "Notes",
+  habits: "Habits",
 };
 
 /**
@@ -78,15 +79,21 @@ router.get("/tools", (req: Request, res: Response) => {
   res.redirect(301, "tools/overview/");
 });
 
-router.get("/tools/:tool/", (req: Request, res: Response) => {
+router.get("/tools/:tool/", (req: Request, res: Response, next: NextFunction) => {
   const tool = String(req.params.tool);
   const viewsDir = getViewsDir();
+
+  // Params containing a dot (e.g. "habits.js") are static assets; let express.static handle them.
+  if (tool.includes(".")) {
+    return next();
+  }
+
   const pagePath = resolve(viewsDir, "tools", `${tool}.html`);
 
   if (existsSync(pagePath)) {
     sendPageWithLayout(res, pagePath, tool);
   } else {
-    res.status(404).send("Not Found");
+    next();
   }
 });
 

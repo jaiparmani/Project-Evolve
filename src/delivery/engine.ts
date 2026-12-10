@@ -31,10 +31,12 @@ import {
 import { createIteration, transition, currentState, unfinishedIterations, TERMINAL, type DeliveryState } from "./state.js";
 import { recoverMilestone, type RecoveryInput, type RecoveryDecision } from "../agents/recovery.js";
 import { probeRuntime, pathsToProbe, type RuntimeProbe } from "./runtime.js";
+import { acceptanceTest, qaCheck } from "../agents/qa.js";
 import { analyseDiff, verifyChange, addReview, gatesPassed, type VerificationReport } from "./verify.js";
 import {
   classifyFailure, correctiveStrategy, rootCause, retryPolicy, backoffDelay, scheduleRetry, dueRetry, consumeRetry, cancelRetries,
   type ClassifiedFailure,
+  correctable,
 } from "./retry.js";
 import { repoContext, TEST_CONVENTION } from "./context.js";
 
@@ -91,6 +93,8 @@ export interface DeliveryDeps {
   implement: typeof build;
   runChecks: (dir: string) => Promise<Checks>;
   review: typeof reviewDelivery;
+  /** QA agent: tests the running app as a user would, after the code review approves. null = skip. */
+  qa: typeof acceptanceTest | null;
   /** Recovery agent: diagnoses repeated failures and reduces scope. */
   recover: (input: RecoveryInput) => Promise<RecoveryDecision>;
   /** Start the built app and request its pages (runtime evidence); null = skip. */
@@ -115,6 +119,7 @@ export function defaultDeps(): DeliveryDeps {
     implement: build,
     runChecks,
     review: reviewDelivery,
+    qa: process.env.EVOLVE_QA_AGENT === "false" ? null : acceptanceTest,
     recover: recoverMilestone,
     probeRuntime: process.env.EVOLVE_RUNTIME_CHECK === "false" ? null : probeRuntime,
     pushFiles: async (appDir, files) => {
@@ -127,7 +132,8 @@ export function defaultDeps(): DeliveryDeps {
     rand: Math.random,
     now: Date.now,
     verifyAfterMerge: process.env.EVOLVE_VERIFY_AFTER_MERGE !== "false",
-    autoDeploy: process.env.EVOLVE_AUTO_DEPLOY === "true",
+    // On by default: a delivery that is not running in production has not reached users.
+    autoDeploy: process.env.EVOLVE_AUTO_DEPLOY !== "false",
     iterationMs: Number(process.env.EVOLVE_ITERATION_MINUTES || 90) * 60_000,
   };
 }
@@ -530,6 +536,23 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
         const reviewed = report.checks.find((c) => c.id === "reviewed")!.passed;
         if (reviewed) transition(ctx.id, "ACCEPTANCE_CHECK", { criteria: report.criteria });
         failure = report.failure;
+        // QA: judge the running app as a user meets it (only worth a call once review approved).
+        if (!failure && deps.qa && runtime && remainingCalls(ctx.id).available >= 2) {
+          let verdict: Awaited<ReturnType<typeof acceptanceTest>> | null = null;
+          try {
+            verdict = await deps.qa({ feature: ctx.feature, milestone: { title: m.title, description: m.description ?? "" }, acceptance, runtime, focusPaths: pathsToProbe(goalTexts) });
+          } catch (e) {
+            const f = classifyFailure(e);
+            if (f.failureClass !== "transient") { finishAttempt(attemptId, "failed", f); handleStop(ctx, f); }
+            log.warn({ error: (e as Error).message }, "QA agent unavailable; relying on the runtime gate");
+          }
+          if (verdict) {
+            const qc = qaCheck(verdict);
+            report.checks.push(qc);
+            if (!qc.passed) failure = correctable("user_acceptance", qc.detail);
+            report = { ...report, failure };
+          }
+        }
       }
       if (failure) transition(ctx.id, "VALIDATION_FAILED", { code: failure.code, checks: report.checks.filter((c) => !c.passed).map((c) => c.name), results: checkResults(report.checks) });
     }
@@ -750,7 +773,12 @@ async function commitAndRecord(ctx: Ctx, m: MilestoneRow, report: VerificationRe
   sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES ('delivery_deploy_pending', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .run(JSON.stringify({ sha: sha!, iterationId: ctx.id, at: new Date().toISOString(), pushed: push.success }), new Date().toISOString());
   if (deps.autoDeploy) {
-    try { const { deployApp } = await import("../deploy/deployer.js"); await deployApp(ctx.id, deps.appDir); } catch (e) { log.warn({ error: (e as Error).message }, "Auto-deploy failed"); }
+    try {
+      const { deployApp } = await import("../deploy/deployer.js");
+      const d = await deployApp(ctx.id, deps.appDir);
+      if (d.status === "deployed") sqlite.prepare("DELETE FROM system_config WHERE key = 'delivery_deploy_pending'").run();
+      else log.warn({ status: d.status, log: String(d.log ?? "").slice(-500) }, "Auto-deploy did not complete; the deploy stays pending");
+    } catch (e) { log.warn({ error: (e as Error).message }, "Auto-deploy failed"); }
   }
 
   transition(ctx.id, "ITERATION_SUCCEEDED", { sha: sha!, featureCompleted, pushed: push.success }, { commit_sha: sha! });

@@ -161,11 +161,14 @@ export function scheduleBackup(delayMs = 15_000, reason = "after idea changes", 
  * when the DB is unchanged, so this costs little bandwidth.
  */
 export function backupAfterChanges(
-  req: { method: string },
+  req: { method: string; path?: string },
   res: { statusCode: number; on(event: "finish", cb: () => void): unknown },
   next: () => void,
 ): void {
-  if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+  // The hourly scheduler tick is a POST but changes no settings; it backs up itself
+  // when a run actually happened. Backing up every tick committed the DB 24×/day.
+  const isTick = /^\/scheduler\/tick\/?$/.test(req.path ?? "");
+  if (!isTick && req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
     res.on("finish", () => { if (res.statusCode < 400) scheduleBackup(15_000, "after settings change", { urgent: true }); });
   }
   next();
