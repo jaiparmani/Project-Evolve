@@ -4,7 +4,7 @@ import { existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 import * as schema from "./schema.js";
 import { restoreDb } from "./persist.js";
-import { BASE_SQL, PHASE1_SQL, PHASE2_SQL, DELIVERY_SQL, applySql } from "./sql.js";
+import { BASE_SQL, PHASE1_SQL, PHASE2_SQL, DELIVERY_SQL, EVAL_SQL, applySql } from "./sql.js";
 import { dbPath, dbPathOverridden } from "./path.js";
 
 if (!existsSync(dirname(dbPath))) {
@@ -25,6 +25,7 @@ try {
   applySql(sqlite, PHASE1_SQL);
   applySql(sqlite, PHASE2_SQL);
   applySql(sqlite, DELIVERY_SQL);
+  applySql(sqlite, EVAL_SQL);
 } catch (e) {
   console.warn("schema bootstrap failed:", (e as Error).message);
 }

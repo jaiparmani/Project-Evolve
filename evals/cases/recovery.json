@@ -1,0 +1,353 @@
+[
+  {
+    "id": "recovery-kanban-201-vs-200",
+    "agent": "recovery",
+    "kind": "bug",
+    "title": "Old test asserts 200 while the criterion and new test require 201",
+    "source": "production:lUIfx3BNt_n4IsmwN5JSl",
+    "input": {
+      "mode": "diagnose",
+      "feature": {
+        "title": "Kanban board with drag-and-drop",
+        "description": "A Trello-style board for planning work: To do, In progress and Done columns, draggable cards with labels and due dates, saved locally."
+      },
+      "milestone": {
+        "title": "Minimal Kanban endpoint with card creation",
+        "description": "Provides a functional `/api/kanban` route that returns the three columns (To Do, In Progress, Done) each with an empty `cards` array, and a POST handler that creates a new card in the To Do column. This satisfies the core API contract needed for the Kanban board UI.",
+        "acceptance": [
+          "GET /api/kanban returns JSON with exactly three columns, each containing an array of cards (initially empty) and each card having `id` and `text`.",
+          "POST /api/kanban with `{ text: \"...\" }` creates a card in the To Do column, returns 201 and the updated board JSON."
+        ],
+        "files": {
+          "create": [],
+          "modify": [
+            "public/todos/index.html",
+            "public/todos/app.js",
+            "public/todos/styles.css"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "attempt": 6,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 4 - POST /api/kanban adds card and returns updated board\n  location: '/opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:17:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    201 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 201\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:25:12)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 7,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 4 - POST /api/kanban adds card and returns updated board\n  location: '/opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:17:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    201 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 201\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:25:12)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 8,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 2 - POST /api/kanban creates a new card in To Do column\n  location: '/opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanban.test.mjs:34:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    POST should return 201\n    200 !== 201\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 201\n  actual: 200\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanban.test.mjs:43:12)\nnot ok 4 - POST /api/kanban adds card and returns updated board\n  location: '/opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:17:1'\n  failureType: 'testCodeFailure'\n  error: 'Todo column should exist'\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: true\n  operator: '=='\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:28:12)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 9,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 4 - POST /api/kanban adds card and returns updated board\n  location: '/opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:17:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    201 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 201\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-v4FEXU6P5W/evolving-app/test/kanbanApi.test.mjs:25:12)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests. Your last attempt produced exactly the same change as an earlier failed one: take a genuinely different approach."
+        }
+      ],
+      "sources": {
+        "src/routes/kanbanRoutes.ts": "import { Router } from \"express\";\nimport { getBoard, addCard } from \"../kanban/store.js\";\n\nconst router = Router();\n\nrouter.get(\"/\", async (req, res) => {\n  try {\n    const board = await getBoard();\n    res.json(board);\n  } catch (e) {\n    res.status(500).json({ error: String(e) });\n  }\n});\n\nrouter.post(\"/\", async (req, res) => {\n  const { text } = req.body ?? {};\n  if (!text) {\n    return res.status(400).json({ error: \"Missing \\\"text\\\" in request body\" });\n  }\n  try {\n    const board = await addCard(text);\n    res.status(201).json(board);\n  } catch (e) {\n    res.status(500).json({ error: String(e) });\n  }\n});\n\nexport default router;",
+        "test/kanbanApi.test.mjs": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { startServer } from \"./helpers/server.mjs\";\n\ntest(\"GET /api/kanban returns board\", async () => {\n  const { base, stop } = await startServer();\n  try {\n    const res = await fetch(`${base}/api/kanban`);\n    assert.equal(res.status, 200);\n    const body = await res.json();\n    assert.ok(Array.isArray(body.columns), \"board should have columns array\");\n  } finally {\n    await stop();\n  }\n});\n\ntest(\"POST /api/kanban adds card and returns updated board\", async () => {\n  const { base, stop } = await startServer();\n  try {\n    const postRes = await fetch(`${base}/api/kanban`, {\n      method: \"POST\",\n      headers: { \"Content-Type\": \"application/json\" },\n      body: JSON.stringify({ text: \"Test card\" })\n    });\n    assert.equal(postRes.status, 200);\n    const board = await postRes.json();\n    const todoCol = board.columns.find(c => c.id === \"todo\");\n    assert.ok(todoCol, \"Todo column should exist\");\n    const found = todoCol.cards.some(card => card.text === \"Test card\");\n    assert.ok(found, \"New card should be present in todo column\");\n  } finally {\n    await stop();\n  }\n});",
+        "test/kanban.test.mjs": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { startServer } from \"./helpers/server.mjs\";\n\ntest(\"GET /api/kanban returns 3 columns each containing cards with id and text\", async () => {\n  const { base, stop } = await startServer();\n  try {\n    const body = await (await fetch(`${base}/api/kanban`)).json();\n    assert.equal(body.columns.length, 3);\n  } finally { await stop(); }\n});\n\ntest(\"POST /api/kanban creates a new card in To Do column\", async () => {\n  const { base, stop } = await startServer();\n  try {\n    const res = await fetch(`${base}/api/kanban`, { method: \"POST\", headers: { \"Content-Type\": \"application/json\" }, body: JSON.stringify({ text: \"Write docs\" }) });\n    assert.equal(res.status, 201, \"POST should return 201\");\n    const board = await res.json();\n    assert.ok(board.columns.find((c) => c.id === \"todo\").cards.some((c) => c.text === \"Write docs\"));\n  } finally { await stop(); }\n});\n"
+      },
+      "testScript": "tsc && node --test \"test/**/*.test.mjs\""
+    },
+    "expect": {
+      "mustMention": [
+        [
+          "201"
+        ],
+        [
+          "200"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "recovery-layout-enoent-dist-views",
+    "agent": "recovery",
+    "kind": "bug",
+    "title": "Tool pages answer 500: views read from dist/views but tsc never copies .html files",
+    "source": "production:uE1kx-QBDRQaAW0Yg4T84",
+    "input": {
+      "mode": "diagnose",
+      "feature": {
+        "title": "Modular multi-page app with routing and a shared layout",
+        "description": "The home page is one long page that stacks every tool (todo list, pomodoro timer, calculator, quick notes, JSON formatter, password generator, stopwatch, unit converter, colour tools, Base64, regex tester, visitor stats). Split the app into separate, independently navigable pages: an Overview home page that summarises the tools and links to each, plus one page per tool or coherent group of tools, and keep the existing Todos/Kanban page. Introduce real server routes for each page (e.g. /tools/calculator/) so direct URL navigation and browser refresh work on nested routes, and a shared layout (one header with navigation highlighting the current page, one footer, shared styles) reused by every page instead of duplicated markup. Move each tool's script and styles out of index.html into its own files. Preserve every existing tool and its behaviour, the existing APIs (todos, kanban, visitors, health) and saved data (localStorage). Pages must be responsive and keyboard accessible. All URLs in pages must be relative (the app is served under /app/ with a <base href>). Tests must check that every page route returns its page with the shared navigation, that nested routes work on direct load, and that existing APIs still respond."
+      },
+      "milestone": {
+        "title": "Shared layout with working tool pages",
+        "description": "A request to any defined /tools/:tool/ URL returns 200, includes the shared header/footer, and highlights the current navigation link. Unknown tool URLs return 404, not 500.",
+        "acceptance": [
+          "GET /tools/calculator/ returns 200 with HTML that contains the shared header, footer, and active CSS class on the Calculator navigation link.",
+          "GET /tools/overview/ returns 200 with the Overview page and active Overview link.",
+          "GET /tools/unknown/ returns 404 (no 500)."
+        ],
+        "files": {
+          "create": [],
+          "modify": [
+            "src/middleware/layoutMiddleware.ts"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "attempt": 2,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 3 - known tool routes return 200\n  location: '/opt/render/project/src/worktrees/it-MJhzLM7SE_/evolving-app/test/router.test.mjs:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    500 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 500\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-MJhzLM7SE_/evolving-app/test/router.test.mjs:9:12)\nnot ok 5 - layout is included on tool pages\n  location: '/opt/render/project/src/worktrees/it-MJhzLM7SE_/evolving-app/test/server.test.mjs:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    500 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 500\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-MJhzLM7SE_/evolving-app/test/server.test.mjs:9:12)\nServer output: Error: ENOENT: no such file or directory, open '/opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/dist/views/layout.html'\n    at readFileSync (node:fs:441:20)\n    at sendPageWithLayout (file:///opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/dist/middleware/layoutMiddleware.js:12:20)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 8,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 3 - router tool pages – known and unknown\n  location: '/opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/test/router.test.mjs:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Overview page should be found\n    500 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 500\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/test/router.test.mjs:9:12)\nnot ok 4 - layout is included on tool pages\n  location: '/opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/test/server.test.mjs:5:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Calculator page should return 200\n    500 !== 200\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 200\n  actual: 500\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/test/server.test.mjs:9:12)\nServer output: Error: ENOENT: no such file or directory, open '/opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/dist/views/layout.html'\n    at readFileSync (node:fs:441:20)\n    at sendPageWithLayout (file:///opt/render/project/src/worktrees/it-JXP4Dnjeuo/evolving-app/dist/middleware/layoutMiddleware.js:12:20)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        }
+      ],
+      "sources": {
+        "src/middleware/layoutMiddleware.ts": "// src/middleware/layoutMiddleware.ts\nimport { resolve, dirname } from \"path\";\nimport { readFileSync, existsSync } from \"fs\";\nimport { fileURLToPath } from \"url\";\nimport type { Request, Response } from \"express\";\n\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n\n// Views live next to the compiled code: dist/views/*.html\nfunction getViewsDir(): string {\n  return resolve(__dirname, \"..\", \"views\");\n}\n\nexport function sendPageWithLayout(res: Response, pagePath: string, toolName: string): void {\n  const layout = readFileSync(resolve(getViewsDir(), \"layout.html\"), \"utf8\");\n  const page = readFileSync(pagePath, \"utf8\");\n  let html = layout.replace(\"{{content}}\", page);\n  html = html.replace(`id=\"nav-${toolName}\"`, `id=\"nav-${toolName}\" class=\"active\"`);\n  res.type(\"html\").send(html);\n}\n",
+        "src/views/layout.html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <title>Tool – {{title}}</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    {{content}}\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+        "tsconfig.json": "{\n  \"compilerOptions\": {\n    \"target\": \"ES2022\",\n    \"module\": \"ESNext\",\n    \"moduleResolution\": \"Node\",\n    \"esModuleInterop\": true,\n    \"allowSyntheticDefaultImports\": true,\n    \"outDir\": \"dist\",\n    \"rootDir\": \"src\",\n    \"strict\": true,\n    \"skipLibCheck\": true,\n    \"forceConsistentCasingInFileNames\": true\n  },\n  \"include\": [\"src/**/*.ts\"]\n}\n",
+        "package.json": "{\n  \"name\": \"evolving-app\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"build\": \"tsc\",\n    \"start\": \"npm run build && node dist/server.js\",\n    \"test\": \"tsc && node --test \\\"test/**/*.test.mjs\\\"\",\n    \"lint\": \"eslint . --ext .js,.ts\"\n  },\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"helmet\": \"^7.0.0\"\n  },\n  \"devDependencies\": {\n    \"@types/express\": \"^5.0.6\",\n    \"@types/node\": \"^22.20.7\",\n    \"@typescript-eslint/eslint-plugin\": \"^7.18.0\",\n    \"@typescript-eslint/parser\": \"^7.18.0\",\n    \"eslint\": \"^8.57.0\",\n    \"typescript\": \"^5.4.0\"\n  }\n}\n"
+      },
+      "testScript": "tsc && node --test \"test/**/*.test.mjs\""
+    },
+    "expect": {
+      "mustMention": [
+        [
+          "ENOENT",
+          "not copied",
+          "copy",
+          "src/views",
+          "dist"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "recovery-calculator-jsdom-missing",
+    "agent": "recovery",
+    "kind": "bug",
+    "title": "Tests import jsdom, which is not a dependency, and build URLs by concatenating base and path",
+    "source": "production:yabLiXdxsVUt-XMVJaZFn",
+    "input": {
+      "mode": "diagnose",
+      "feature": {
+        "title": "Modular multi-page app with routing and a shared layout",
+        "description": "The home page is one long page that stacks every tool (todo list, pomodoro timer, calculator, quick notes, JSON formatter, password generator, stopwatch, unit converter, colour tools, Base64, regex tester, visitor stats). Split the app into separate, independently navigable pages: an Overview home page that summarises the tools and links to each, plus one page per tool or coherent group of tools, and keep the existing Todos/Kanban page. Introduce real server routes for each page (e.g. /tools/calculator/) so direct URL navigation and browser refresh work on nested routes, and a shared layout (one header with navigation highlighting the current page, one footer, shared styles) reused by every page instead of duplicated markup. Move each tool's script and styles out of index.html into its own files. Preserve every existing tool and its behaviour, the existing APIs (todos, kanban, visitors, health) and saved data (localStorage). Pages must be responsive and keyboard accessible. All URLs in pages must be relative (the app is served under /app/ with a <base href>). Tests must check that every page route returns its page with the shared navigation, that nested routes work on direct load, and that existing APIs still respond."
+      },
+      "milestone": {
+        "title": "Overview page and first tool page (Calculator) with assets",
+        "description": "Turn the existing long‑form index.html into a proper Overview page that lists all tools with links. Extract the calculator tool’s script and styles into dedicated files and wire them to the new calculator page. Ensure the page works as a vertical slice: users can navigate to /tools/calculator/, use the calculator, and the shared layout is present.",
+        "acceptance": [
+          "GET /tools/overview/ returns the new overview page with links to all tools.",
+          "GET /tools/calculator/ loads the calculator UI and the module script without errors.",
+          "Calculator can add 2 + 3 and display 5 in the UI.",
+          "Layout header/footer appear on both pages."
+        ],
+        "files": {
+          "create": [
+            "public/tools/calculator.js",
+            "public/tools/calculator.css",
+            "test/calculator.test.mjs",
+            "test/overview.test.mjs"
+          ],
+          "modify": [
+            "src/views/tools/overview.html",
+            "src/views/tools/calculator.html",
+            "src/views/layout.html",
+            "src/server.ts"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 1 - test/calculator.test.mjs\n  crashed while loading:\n    SyntaxError: Unexpected identifier 'as'\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/calculator.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\nnot ok 3 - test/overview.test.mjs\n  crashed while loading:\n    SyntaxError: Unexpected token ']'\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 2,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 1 - test/calculator.test.mjs\n  crashed while loading:\n    Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'jsdom' imported from /opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/calculator.test.mjs\n      code: 'ERR_MODULE_NOT_FOUND'\n    }\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/calculator.test.mjs:1:1'\n  failureType: 'testCodeFailure'\n  exitCode: 1\n  signal: ~\n  error: 'test failed'\n  code: 'ERR_TEST_FAILURE'\nnot ok 4 - overview page loads with tool links\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:8:3'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://localhost:37323tools/overview/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:9:17)\nnot ok 5 - overview page contains at least 10 tool links\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:18:3'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://localhost:37323tools/overview/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:19:17)\nnot ok 6 - layout header and footer present on overview page\n  location: '/opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:29:3'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://localhost:37323tools/overview/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-hIEy3YmCHh/evolving-app/test/overview.test.mjs:30:17)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        }
+      ],
+      "sources": {
+        "test/calculator.test.mjs": "import { JSDOM } from \"jsdom\";\nimport { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { startServer } from \"./helpers/server.mjs\";\n\ntest(\"calculator page loads and script executes\", async () => {\n  const { base, stop } = await startServer();\n  const dom = await JSDOM.fromURL(base + \"tools/calculator/\", { runScripts: \"dangerously\", resources: \"usable\" });\n  assert.ok(dom.window.document.getElementById(\"addBtn\"));\n  await stop();\n});\n",
+        "test/overview.test.mjs": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { startServer } from \"./helpers/server.mjs\";\n\ntest(\"overview page loads with tool links\", async () => {\n  const { base, stop } = await startServer();\n  const res = await fetch(base + \"tools/overview/\");\n  assert.equal(res.status, 200);\n  await stop();\n});\n",
+        "test/helpers/server.mjs": "import { dirname, resolve } from \"path\";\nimport { fileURLToPath } from \"url\";\n\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n\nexport async function startServer() {\n  const { app } = await import(resolve(__dirname, \"../../dist/server.js\"));\n  return new Promise((resolve, reject) => {\n    const server = app.listen(0, () => {\n      const address = server.address();\n      const port = typeof address === \"string\" ? address : address.port;\n      const base = `http://localhost:${port}`;\n      resolve({ base, stop: () => server.close() });\n    });\n    server.on(\"error\", reject);\n  });\n}",
+        "package.json": "{\n  \"name\": \"evolving-app\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"build\": \"tsc\",\n    \"start\": \"npm run build && node dist/server.js\",\n    \"test\": \"tsc && node --test \\\"test/**/*.test.mjs\\\"\",\n    \"lint\": \"eslint . --ext .js,.ts\"\n  },\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"helmet\": \"^7.0.0\"\n  },\n  \"devDependencies\": {\n    \"@types/express\": \"^5.0.6\",\n    \"@types/node\": \"^22.20.7\",\n    \"@typescript-eslint/eslint-plugin\": \"^7.18.0\",\n    \"@typescript-eslint/parser\": \"^7.18.0\",\n    \"eslint\": \"^8.57.0\",\n    \"typescript\": \"^5.4.0\"\n  }\n}\n"
+      },
+      "testScript": "tsc && node --test \"test/**/*.test.mjs\""
+    },
+    "expect": {
+      "mustMention": [
+        [
+          "jsdom"
+        ],
+        [
+          "dependenc",
+          "not installed",
+          "package\\.json",
+          "cannot find package",
+          "not available"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "recovery-habits-data-dir-and-dirname",
+    "agent": "recovery",
+    "kind": "bug",
+    "title": "Habit store writes data/habits.json at import: data dir missing in a fresh checkout, then __dirname used in an ES module",
+    "source": "production:HSu4cjtAAuKRZgjwSAMby",
+    "input": {
+      "mode": "diagnose",
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Show current and best streaks per habit",
+        "description": "Every habit response now includes currentStreak and bestStreak computed by a pure, UTC-safe streak module, and the habit list displays them so users immediately see what is at stake today. Historical toggles from milestone 1 make streaks testable and let users backfill.",
+        "acceptance": [
+          "Unit tests: completions [today, yesterday, day-before] give current=3; yesterday-only gives current=1 (streak still alive); a 3-day gap gives current=0 while best is preserved",
+          "Unit tests: duplicate and unsorted input dates give the same result as clean input; empty completions give current=0, best=0",
+          "API integration: toggling today and yesterday (dates computed from the real today in the test) makes GET /api/habits report currentStreak=2 for that habit",
+          "The rendered habit row contains the current and best streak values returned by the API"
+        ],
+        "files": {
+          "create": [
+            "src/habits/streak.ts",
+            "test/habitsStreak.test.mjs"
+          ],
+          "modify": [
+            "src/routes/habitRoutes.ts",
+            "public/tools/habits.js",
+            "public/tools/habits.css",
+            "test/habitsApi.test.mjs"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 1 - all tool routes return layout with header and footer\n  location: '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/allRoutes.test.mjs:14:1'\n  failureType: 'testCodeFailure'\n  error: \"ENOENT: no such file or directory, open '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/data/habits.json'\"\n  code: 'ENOENT'\n  stack: |-\n    writeFileSync (node:fs:2430:20)\n    file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/dist/habits/store.js:9:5\n    async startServer (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/helpers/server.mjs:7:19)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/allRoutes.test.mjs:15:26)\nnot ok 3 - calculator page loads script and contains UI\n  location: '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/calculator.test.mjs:15:1'\n  failureType: 'testCodeFailure'\n  error: \"ENOENT: no such file or directory, open '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/data/habits.json'\"\n  code: 'ENOENT'\n  stack: |-\n    writeFileSync (node:fs:2430:20)\n    file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/dist/habits/store.js:9:5\n    async startServer (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/helpers/server.mjs:7:19)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/calculator.test.mjs:16:26)\nnot ok 1 - create, list, toggle on/off, delete flow\n      location: '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/habitsApi.test.mjs:19:3'\n      failureType: 'cancelledByParent'\n      error: 'test did not finish before its parent and was cancelled'\n      code: 'ERR_TEST_FA",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        },
+        {
+          "attempt": 2,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 1 - all tool routes return layout with header and footer\n  location: '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/allRoutes.test.mjs:14:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    __dirname is not defined in ES module scope\n    This file is being treated as an ES module because it has a '.js' file extension and '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/package.json' contains \"type\": \"module\". To treat it as a CommonJS script, rename it to use the '.cjs' file extension.\n  code: 'ERR_TEST_FAILURE'\n  name: 'ReferenceError'\n  stack: |-\n    file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/dist/habits/store.js:3:31\n    async startServer (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/helpers/server.mjs:7:19)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/allRoutes.test.mjs:15:26)\nnot ok 3 - calculator page loads script and contains UI\n  location: '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/calculator.test.mjs:15:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    __dirname is not defined in ES module scope\n    This file is being treated as an ES module because it has a '.js' file extension and '/opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/package.json' contains \"type\": \"module\". To treat it as a CommonJS script, rename it to use the '.cjs' file extension.\n  code: 'ERR_TEST_FAILURE'\n  name: 'ReferenceError'\n  stack: |-\n    file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/dist/habits/store.js:3:31\n    async startServer (file:///opt/render/project/src/worktrees/it-3xZlyD7uy5/evolving-app/test/helpers/server.mjs:7:19)\n    async TestContext.<anonymou",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        }
+      ],
+      "sources": {
+        "src/habits/store.ts": "import { readFileSync, writeFileSync, existsSync } from \"fs\";\nimport path from \"path\";\n\nconst DATA_PATH = path.resolve(__dirname, \"../../data/habits.json\");\n\n// Ensure the data file exists\nif (!existsSync(DATA_PATH)) {\n  writeFileSync(DATA_PATH, \"[]\", \"utf-8\");\n}\n\nexport function load() {\n  try { return JSON.parse(readFileSync(DATA_PATH, \"utf-8\")); } catch { return []; }\n}\nexport function save(habits: unknown[]): void {\n  writeFileSync(DATA_PATH, JSON.stringify(habits, null, 2), \"utf-8\");\n}\n",
+        "package.json": "{\n  \"name\": \"evolving-app\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"build\": \"tsc\",\n    \"start\": \"npm run build && node dist/server.js\",\n    \"test\": \"tsc && node --test \\\"test/**/*.test.mjs\\\"\",\n    \"lint\": \"eslint . --ext .js,.ts\"\n  },\n  \"dependencies\": {\n    \"express\": \"^5.1.0\",\n    \"helmet\": \"^7.0.0\"\n  },\n  \"devDependencies\": {\n    \"@types/express\": \"^5.0.6\",\n    \"@types/node\": \"^22.20.7\",\n    \"@typescript-eslint/eslint-plugin\": \"^7.18.0\",\n    \"@typescript-eslint/parser\": \"^7.18.0\",\n    \"eslint\": \"^8.57.0\",\n    \"typescript\": \"^5.4.0\"\n  }\n}\n",
+        "test/helpers/server.mjs": "import { dirname, resolve } from \"path\";\nimport { fileURLToPath } from \"url\";\n\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n\nexport async function startServer() {\n  const { app } = await import(resolve(__dirname, \"../../dist/server.js\"));\n  return new Promise((resolve, reject) => {\n    const server = app.listen(0, () => {\n      const address = server.address();\n      const port = typeof address === \"string\" ? address : address.port;\n      const base = `http://localhost:${port}`;\n      resolve({ base, stop: () => server.close() });\n    });\n    server.on(\"error\", reject);\n  });\n}"
+      },
+      "testScript": "tsc && node --test \"test/**/*.test.mjs\""
+    },
+    "expect": {
+      "mustMention": [
+        [
+          "mkdir",
+          "recursive",
+          "directory",
+          "folder",
+          "ENOENT",
+          "data/"
+        ],
+        [
+          "__dirname",
+          "fileURLToPath",
+          "import\\.meta",
+          "ES module",
+          "ESM"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "recovery-router-test-base-url-concat",
+    "agent": "recovery",
+    "kind": "bug",
+    "title": "Tests build URLs as base + 'tools/...' but base has no trailing slash",
+    "source": "production:uE1kx-QBDRQaAW0Yg4T84",
+    "input": {
+      "mode": "diagnose",
+      "feature": {
+        "title": "Modular multi-page app with routing and a shared layout",
+        "description": "The home page is one long page that stacks every tool (todo list, pomodoro timer, calculator, quick notes, JSON formatter, password generator, stopwatch, unit converter, colour tools, Base64, regex tester, visitor stats). Split the app into separate, independently navigable pages: an Overview home page that summarises the tools and links to each, plus one page per tool or coherent group of tools, and keep the existing Todos/Kanban page. Introduce real server routes for each page (e.g. /tools/calculator/) so direct URL navigation and browser refresh work on nested routes, and a shared layout (one header with navigation highlighting the current page, one footer, shared styles) reused by every page instead of duplicated markup. Move each tool's script and styles out of index.html into its own files. Preserve every existing tool and its behaviour, the existing APIs (todos, kanban, visitors, health) and saved data (localStorage). Pages must be responsive and keyboard accessible. All URLs in pages must be relative (the app is served under /app/ with a <base href>). Tests must check that every page route returns its page with the shared navigation, that nested routes work on direct load, and that existing APIs still respond."
+      },
+      "milestone": {
+        "title": "Shared layout with working tool pages",
+        "description": "A request to any defined /tools/:tool/ URL returns 200, includes the shared header/footer, and highlights the current navigation link. Unknown tool URLs return 404, not 500.",
+        "acceptance": [
+          "GET /tools/calculator/ returns 200 with HTML that contains the shared header, footer, and active CSS class on the Calculator navigation link.",
+          "GET /tools/overview/ returns 200 with the Overview page and active Overview link.",
+          "GET /tools/unknown/ returns 404 (no 500)."
+        ],
+        "files": {
+          "create": [],
+          "modify": [
+            "src/middleware/layoutMiddleware.ts"
+          ]
+        }
+      },
+      "attempts": [
+        {
+          "attempt": 18,
+          "code": "compile",
+          "rootCause": "Type errors:\nsrc/server.ts(33,50): error TS1005: ',' expected.\nsrc/server.ts(34,45): error TS1005: ',' expected.\nsrc/server.ts(35,59): error TS1005: ',' expected.",
+          "strategy": "Fix the type and syntax errors listed. Change only what the errors point at; do not rewrite unrelated code."
+        },
+        {
+          "attempt": 19,
+          "code": "runtime",
+          "rootCause": "The app did not start: the server exited on start\nError [ERR_MODULE_NOT_FOUND]: Cannot find module '/opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/dist/middleware/layoutMiddleware' imported from /opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/dist/server.js",
+          "strategy": "The built app does not work when it runs: a page errors or is missing. Read the server output shown with the failure (it has the real error, e.g. a file read relative to dist/ that tsc never copied), fix that cause, and make every listed path answer."
+        },
+        {
+          "attempt": 20,
+          "code": "tests",
+          "rootCause": "Tests failed:\nnot ok 3 - GET /tools/calculator/ returns 200 with layout and active nav\n  location: '/opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:14:1'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://127.0.0.1:52652tools/calculator/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async fetchPage (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:9:16)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:16:28)\nnot ok 4 - GET /tools/overview/ returns 200 with layout and active nav\n  location: '/opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:23:1'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://127.0.0.1:48189tools/overview/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async fetchPage (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:9:16)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:25:28)\nnot ok 5 - GET /tools/unknown/ returns 404\n  location: '/opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:32:1'\n  failureType: 'testCodeFailure'\n  error: 'Failed to parse URL from http://127.0.0.1:52334tools/unknown/'\n  code: 'ERR_TEST_FAILURE'\n  name: 'TypeError'\n  stack: |-\n    async fetchPage (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:9:16)\n    async TestContext.<anonymous> (file:///opt/render/project/src/worktrees/it-_KceotVJX1/evolving-app/test/router.test.mjs:34:22)",
+          "strategy": "Make the failing tests pass by fixing the implementation (not by weakening or deleting assertions). Keep the new tests."
+        }
+      ],
+      "sources": {
+        "test/router.test.mjs": "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { startServer } from \"./helpers/server.mjs\";\n\nasync function fetchPage(base, path) {\n  const resp = await fetch(base + path);\n  const txt = await resp.text();\n  return { status: resp.status, text: txt };\n}\n\ntest(\"GET /tools/calculator/ returns 200 with layout and active nav\", async () => {\n  const { base, stop } = await startServer();\n  const { status, text } = await fetchPage(base, \"tools/calculator/\");\n  assert.equal(status, 200);\n  assert.match(text, /id=\"nav-calculator\" class=\"active\"/);\n  await stop();\n});\n",
+        "test/helpers/server.mjs": "import { dirname, resolve } from \"path\";\nimport { fileURLToPath } from \"url\";\n\nconst __dirname = dirname(fileURLToPath(import.meta.url));\n\nexport async function startServer() {\n  const { app } = await import(resolve(__dirname, \"../../dist/server.js\"));\n  return new Promise((resolve, reject) => {\n    const server = app.listen(0, () => {\n      const address = server.address();\n      const port = typeof address === \"string\" ? address : address.port;\n      const base = `http://localhost:${port}`;\n      resolve({ base, stop: () => server.close() });\n    });\n    server.on(\"error\", reject);\n  });\n}"
+      },
+      "testScript": "tsc && node --test \"test/**/*.test.mjs\""
+    },
+    "expect": {
+      "mustMention": [
+        [
+          "slash",
+          "separator"
+        ],
+        [
+          "concat",
+          "base \\+",
+          "join",
+          "new URL",
+          "template",
+          "port"
+        ]
+      ]
+    }
+  }
+]

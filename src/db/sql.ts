@@ -422,6 +422,45 @@ CREATE INDEX IF NOT EXISTS idx_retry_schedule_due ON retry_schedule(status, due_
 `;
 
 /** Run a multi-statement DDL string one statement at a time. */
+/** Agent evals (src/evals) and recorded judgement calls for replay. */
+export const EVAL_SQL = `
+CREATE TABLE IF NOT EXISTS eval_runs (
+  id TEXT PRIMARY KEY,
+  trigger TEXT NOT NULL,
+  git_sha TEXT,
+  status TEXT NOT NULL,
+  cases INTEGER DEFAULT 0,
+  passed INTEGER DEFAULT 0,
+  calls INTEGER DEFAULT 0,
+  note TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE TABLE IF NOT EXISTS eval_results (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  case_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  kind TEXT,
+  passed INTEGER NOT NULL,
+  detail TEXT,
+  model TEXT,
+  duration_ms INTEGER,
+  error TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_results_case ON eval_results(case_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_eval_results_run ON eval_results(run_id);
+CREATE TABLE IF NOT EXISTS llm_transcripts (
+  call_id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  model TEXT,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_transcripts_created ON llm_transcripts(created_at);
+`;
+
 export function applySql(sqlite: { exec(sql: string): unknown }, ddl: string) {
   for (const stmt of ddl.split(";").filter((s) => s.trim())) sqlite.exec(stmt + ";");
 }

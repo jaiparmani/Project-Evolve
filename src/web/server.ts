@@ -31,6 +31,20 @@ app.use((_req, res, next) => {
 
 app.use("/api", requireAdminForMutations, backupAfterChanges, apiRouter);
 
+/**
+ * telegram-router's contract for its combined morning brief: POST /telegram/brief
+ * with the admin token as Bearer, answered with {text}. Read-only.
+ */
+app.post("/telegram/brief", async (req, res) => {
+  const expected = config.security.adminToken;
+  const got = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+  const { timingSafeEqual } = await import("crypto");
+  const ok = !!expected && got.length === expected.length && timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+  if (!ok) return res.status(401).json({ error: "Bearer admin token required" });
+  const { digestText } = await import("../notify/mission.js");
+  res.json({ text: digestText() });
+});
+
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
@@ -64,7 +78,11 @@ app.listen(config.server.port, () => {
   import("../db/persist.js").then(({ backupOnShutdown }) => backupOnShutdown()).catch(() => {});
   import("../deploy/update-gate.js").then(({ startUpdateGate }) => startUpdateGate()).catch(() => {});
   if (process.env.EVOLVE_CHILD_SERVER !== "false") {
-    void bootChildApp(config.app.dir).then((r) => log.info({ ok: r.ok }, r.log)).catch((e) => log.warn({ error: (e as Error).message }, "Child app did not start"));
+    void bootChildApp(config.app.dir).then(async (r) => {
+      log.info({ ok: r.ok }, r.log);
+      // Boot builds the current source, so whatever delivery was waiting to deploy is live now.
+      if (r.ok) { const { sqlite } = await import("../db/index.js"); sqlite.prepare("DELETE FROM system_config WHERE key = 'delivery_deploy_pending'").run(); }
+    }).catch((e) => log.warn({ error: (e as Error).message }, "Child app did not start"));
   }
   log.info("Control Room running at http://localhost:%d", config.server.port);
   void boot().catch((e) => log.error({ error: (e as Error).message }, "Boot sequence failed"));

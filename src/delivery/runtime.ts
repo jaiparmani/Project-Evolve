@@ -12,6 +12,7 @@ import { existsSync } from "fs";
 import { resolve } from "path";
 import { createServer } from "net";
 import { childEnv } from "../core/child-env.js";
+import { browserCheckPages, browserCheckEnabled, runJourneys, type Journey, type JourneyResult } from "./browser.js";
 
 export interface RuntimeResult {
   path: string; status: number | null; error?: string;
@@ -41,6 +42,10 @@ export interface RuntimeProbe {
   results: RuntimeResult[];
   /** Server stdout/stderr while probing (trimmed). */
   log: string;
+  /** Whether the real-browser check ran (src/delivery/browser.ts), and why not. */
+  browser?: { available: boolean; reason?: string };
+  /** User journeys run in the browser, when asked for. */
+  journeys?: JourneyResult[];
 }
 
 const MAX_PATHS = 8;
@@ -121,7 +126,7 @@ export async function fetchPage(port: number, path: string, timeoutMs = 8000): P
 }
 
 /** Start dist/server.js (or server.js) in dir and request each path. */
-export async function probeRuntime(dir: string, paths: string[], opts: { startMs?: number } = {}): Promise<RuntimeProbe> {
+export async function probeRuntime(dir: string, paths: string[], opts: { startMs?: number; journeys?: Journey[] } = {}): Promise<RuntimeProbe> {
   const entry = ["dist/server.js", "server.js"].find((f) => existsSync(resolve(dir, f)));
   if (!entry) return { ran: false, started: false, reason: "no server entry (dist/server.js or server.js)", results: [], log: "" };
   const port = await freePort();
@@ -160,8 +165,28 @@ export async function probeRuntime(dir: string, paths: string[], opts: { startMs
       if (home?.html && where !== "/" && !linked.has(norm(where))) problems.push(`unlinked: no link to ${where} in the app's navigation or home page`);
       results.push({ ...rest, ...(problems.length ? { problems } : {}), snapshot });
     }
+    // Real browser: JavaScript errors and failed requests no HTTP check can see.
+    let browser: RuntimeProbe["browser"];
+    const htmlPaths = results.filter((r) => r.snapshot).map((r) => r.finalPath ?? r.path);
+    if (htmlPaths.length && browserCheckEnabled()) {
+      const b = await browserCheckPages(port, htmlPaths);
+      browser = { available: b.available, ...(b.reason ? { reason: b.reason } : {}) };
+      for (const pr of b.results) {
+        const r = results.find((x) => (x.finalPath ?? x.path) === pr.path);
+        // An asset the HTTP check already reported as failing isn't reported twice.
+        const assets = (r?.problems ?? []).filter((q) => /^(script|style) /.test(q)).map((q) => q.split(" ")[1].replace(/^\.?\//, ""));
+        const extra = pr.problems.filter((p) => !assets.some((a) => a && p.includes(a)));
+        if (r && extra.length) r.problems = [...(r.problems ?? []), ...extra];
+      }
+    }
+    let journeys: JourneyResult[] | undefined;
+    if (opts.journeys?.length) {
+      const j = await runJourneys(port, opts.journeys);
+      journeys = j.results;
+      if (!browser) browser = { available: j.available, ...(j.reason ? { reason: j.reason } : {}) };
+    }
     await new Promise((r) => setTimeout(r, 150)); // let the server flush its error log
-    return { ran: true, started: true, results, log };
+    return { ran: true, started: true, results, log, ...(browser ? { browser } : {}), ...(journeys ? { journeys } : {}) };
   } finally {
     if (!exited) {
       child.kill("SIGTERM");

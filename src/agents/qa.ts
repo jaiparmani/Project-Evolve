@@ -17,9 +17,10 @@ import { chatForTask } from "../llm/router.js";
 import { rethrowIfLLMStop } from "../llm/budget.js";
 import { config } from "../core/config.js";
 import type { RuntimeProbe } from "../delivery/runtime.js";
+import { parseJourneys, type Journey, type JourneyResult } from "../delivery/browser.js";
 
 export interface QaFinding { journey: string; problem: string; evidence: string; fix: string }
-export interface QaVerdict { works: boolean; blockers: QaFinding[]; notes: string; skipped?: boolean }
+export interface QaVerdict { works: boolean; blockers: QaFinding[]; notes: string; skipped?: boolean; journeys?: Journey[] }
 
 const MAX_PROMPT = 30_000;
 
@@ -83,8 +84,18 @@ Return JSON:
 {
   "works": true/false,
   "blockers": [ { "journey": "what the user tries", "problem": "what goes wrong", "evidence": "quote the HTML/script/status that proves it", "fix": "concrete change, naming the file" } ],
-  "notes": "short summary"
+  "notes": "short summary",
+  "journeys": [
+    { "name": "add a habit", "criterion": "<the criterion it checks>",
+      "steps": [ {"goto": "/tools/habits/"}, {"fill": "#habit-form input[name=name]", "value": "Read 20 pages"},
+                 {"click": "#habit-form button[type=submit]"}, {"expectText": "Read 20 pages", "in": "#habit-list"} ] }
+  ]
 }
+
+Journeys are run in a real browser against the running app after you answer, so make them real user flows:
+- 1-3 journeys covering the acceptance criteria that a user can see in the page.
+- Steps: goto (app path starting with "/"), fill+value, click, press+key, select+value, expectText (+ optional "in" selector), expectVisible, expectCount+min.
+- Use ONLY selectors that exist in the HTML above (ids, names, or element/attribute selectors). Each journey must end with an expectation of what the user sees.
 
 Rules:
 - A blocker is something that makes a criterion fail for a real user in a browser, proven by the material above. Quote the evidence.
@@ -100,11 +111,28 @@ Rules:
       journey: String(b.journey ?? "").slice(0, 300), problem: String(b.problem ?? "").slice(0, 500),
       evidence: String(b.evidence ?? "").slice(0, 500), fix: String(b.fix ?? "").slice(0, 500),
     })).filter((b) => b.problem && b.evidence) : [];
-    return { works: blockers.length === 0, blockers: blockers.slice(0, 6), notes: String(d.notes ?? "").slice(0, 800) };
+    return { works: blockers.length === 0, blockers: blockers.slice(0, 6), notes: String(d.notes ?? "").slice(0, 800), journeys: parseJourneys(d.journeys) };
   } catch (e) {
     rethrowIfLLMStop(e);
     return { works: true, blockers: [], notes: "QA reply could not be read; relying on the deterministic runtime gate", skipped: true };
   }
+}
+
+/**
+ * Fold the browser's journey results into the verdict: a failed expectation or a
+ * page error in a journey is a blocker with hard evidence; a journey whose own
+ * selector was wrong ("setup") is not held against the change.
+ */
+export function withJourneyResults(v: QaVerdict, results: JourneyResult[] | undefined): QaVerdict {
+  if (!results?.length) return v;
+  const failed = results.filter((r) => !r.passed && r.failure !== "setup");
+  const blockers = [...v.blockers, ...failed.map((r) => ({
+    journey: r.name, problem: r.failure === "page_error" ? "The page threw an error during the journey" : `Step ${r.failedStep} failed in a real browser`,
+    evidence: `${r.step ?? ""} → ${r.error ?? ""}${r.pageErrors.length ? `; page errors: ${r.pageErrors.join("; ")}` : ""}`.slice(0, 500),
+    fix: r.criterion ? `Make this work for: ${r.criterion}` : "Make the journey work for a user",
+  }))].slice(0, 6);
+  const ran = results.length - results.filter((r) => r.failure === "setup").length;
+  return { ...v, works: blockers.length === 0, blockers, notes: `${v.notes} [browser journeys: ${results.filter((r) => r.passed).length}/${results.length} passed${ran < results.length ? `, ${results.length - ran} could not run` : ""}]`.trim() };
 }
 
 /** The QA verdict as a verification check. */

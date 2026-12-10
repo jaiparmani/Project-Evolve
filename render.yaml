@@ -5,7 +5,9 @@ services:
     plan: free
     # migrate restores the DB and syncs evolving-app from GitHub; then build the app so it
     # serves the moment the service starts (it rebuilds in the background after boot).
-    buildCommand: npm install && npx tsx src/db/migrate.ts && cd evolving-app && npm install --include=dev --no-audit --no-fund && npm run build
+    # Also installs the slim headless Chromium for the browser checks (src/delivery/browser.ts); if it
+    # isn't baked in, it is installed on first use.
+    buildCommand: npm install && npx tsx src/db/migrate.ts && npx playwright-core install --only-shell chromium && cd evolving-app && npm install --include=dev --no-audit --no-fund && npm run build
     startCommand: npx tsx src/web/server.ts
     envVars:
       - key: NODE_ENV
@@ -42,4 +44,12 @@ services:
       # Deploy between cycles instead of mid-cycle: turn off Auto-Deploy for this
       # service, create a Deploy Hook (Settings > Deploy Hook) and paste it here.
       - key: RENDER_DEPLOY_HOOK_URL
+        sync: false
+      # Browsers for the real-browser checks live inside the project so the build step bakes them in.
+      - key: PLAYWRIGHT_BROWSERS_PATH
+        value: /opt/render/project/src/.cache/ms-playwright
+      # Optional: push the digest to Telegram after each run (src/notify/telegram.ts).
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
         sync: false

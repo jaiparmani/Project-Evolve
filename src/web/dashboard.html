@@ -608,6 +608,42 @@
     .toast.out { opacity: 0; transform: translateY(6px); transition: all .2s; }
     @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } }
 
+
+    /* ---------- Mission Control ---------- */
+    .mc-hero { display: flex; flex-direction: column; gap: 10px; }
+    .mc-hero h2 { font-size: 18px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
+    .mc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .mc-checks { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+    .mc-err { color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+    .mc-sub { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+    .mc-h { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-3); font-weight: 600; margin: 0 0 10px; }
+    .mc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .mc-li { display: flex; gap: 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13.5px; min-width: 0; }
+    .mc-li:last-child { border-bottom: 0; }
+    .mc-li .t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .mc-li .d { flex: none; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .mc-ms { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; font-size: 13px; color: var(--text-2); }
+    .mc-ms .i { flex: none; margin-top: 2px; }
+    .mc-ms.done .i { color: var(--success); } .mc-ms.in_progress .i { color: var(--info); } .mc-ms.blocked .i { color: var(--danger); }
+    .mc-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .mc-stat .v { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .mc-stat .k { font-size: 12px; color: var(--text-3); }
+    .mc-ag { display: grid; grid-template-columns: 92px minmax(0, 1fr) 44px; gap: 10px; align-items: center; padding: 6px 0; font-size: 13px; }
+    .mc-ag .meta { grid-column: 2 / 4; margin-top: -4px; font-size: 12px; color: var(--text-3); }
+    .mc-ag .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mc-ag .p { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+    .mc-ag .bar.low > span { background: var(--danger); } .mc-ag .bar.mid > span { background: var(--warning); }
+    .mc-table { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+    .mc-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 6px 6px 6px 0; border-bottom: 1px solid var(--border); }
+    .mc-table td { padding: 6px 6px 6px 0; border-bottom: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mc-table th:nth-child(n+3), .mc-table td:nth-child(n+3) { width: 56px; text-align: right; }
+    .mc-fail { padding: 6px 0; font-size: 12.5px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+    .mc-fail:last-child { border-bottom: 0; }
+    @media (max-width: 720px) {
+      .mc-cols { grid-template-columns: minmax(0, 1fr); }
+      .mc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
     /* ---------- Responsive ---------- */
     @media (max-width: 1180px) {
       .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -682,6 +718,7 @@
       </div>
       <nav class="nav" aria-label="Sections">
         <div class="nav-label">Workspace</div>
+        <a class="nav-item" href="#mission" data-nav="mission" data-icon="zap">Mission Control</a>
         <a class="nav-item" href="#overview" data-nav="overview" data-icon="overview">Overview</a>
         <a class="nav-item" href="#delivery" data-nav="delivery" data-icon="zap">Delivery</a>
         <a class="nav-item" href="#versions" data-nav="versions" data-icon="layers">Versions</a>
@@ -716,6 +753,23 @@
           <button class="btn sm" type="button" data-action="retry">Retry now</button>
         </div>
         <div class="banner update" id="updateBanner" role="status" hidden></div>
+
+        <!-- Mission Control -->
+        <section class="view stack" id="view-mission">
+          <div class="card mc-hero" id="mcHero"><div class="skel skel-line" style="width:60%"></div><div class="skel skel-line" style="width:80%"></div></div>
+          <div class="card" id="mcWeek"></div>
+          <div class="mc-cols">
+            <div class="card" id="mcBuilding"></div>
+            <div class="card" id="mcNext"></div>
+          </div>
+          <div class="card" id="mcToday"></div>
+          <div class="card" id="mcEvals"></div>
+          <div class="mc-row">
+            <button class="btn" type="button" id="mcCopy">Copy digest</button>
+            <span class="mc-sub" id="mcTg"></span>
+            <span class="mc-sub" id="mcErr"></span>
+          </div>
+        </section>
 
         <!-- Overview -->
         <section class="view stack" id="view-overview">
@@ -1167,6 +1221,7 @@
       changelog: null, previewVersion: 'live', files: { cycleId: null, list: [], idx: 0 },
     };
     const VIEWS = {
+      mission: ['Mission Control', 'What shipped, is it live, what it cost, what\'s next'],
       overview: ['Overview', 'Live status of the self-evolving application'],
       delivery: ['Delivery', 'Feature-level delivery: what is being built, how it is verified, and what it costs'],
       versions: ['Versions', 'Preview any snapshot of the app and browse its source'],
@@ -1183,7 +1238,7 @@
       enhancement: ['Enhancement', 'Plus reliability, performance, accessibility'],
       optimisation: ['Optimisation', 'Plus refactoring and architecture'],
     };
-    let view = 'overview';
+    let view = 'mission';
     let loading = false;
     let refreshTimer = null;
 
@@ -1198,6 +1253,7 @@
     async function loadCore() {
       if (loading) return;
       loading = true;
+      if (view === 'mission') loadMission();
       try {
         const [status, cycles, loop] = await Promise.all([get('/status'), get('/cycles?limit=20'), get('/loop/status')]);
         state.offline = !status;
@@ -1311,7 +1367,7 @@
 
     // ---------- Views ----------
     function setView(v) {
-      if (!VIEWS[v]) v = 'overview';
+      if (!VIEWS[v]) v = 'mission';
       if (v !== view) window.scrollTo(0, 0);
       view = v;
       $$('.nav-item').forEach((a) => a.setAttribute('aria-current', a.dataset.nav === v ? 'page' : 'false'));
@@ -1327,10 +1383,12 @@
       if (v === 'usage' && !state.usage) loadUsage();
       if (v === 'config' && !state.configs) loadConfigs();
       if (v === 'delivery') loadDelivery();
+      if (v === 'mission') loadMission();
       renderView();
     }
     function renderView() {
       switch (view) {
+        case 'mission': renderMission(); break;
         case 'overview': renderOverview(); break;
         case 'delivery': renderDelivery(); break;
         case 'versions': renderVersions(); break;
@@ -1341,6 +1399,106 @@
         case 'config': renderConfig(); break;
       }
     }
+
+
+    // ---------- Mission Control ----------
+    // Note: api() converts keys to snake_case (lastRun -> last_run).
+    const mc = { data: null, evals: null, err: '' };
+    async function loadMission() {
+      try {
+        const [d, e] = await Promise.all([api('/mission-control'), api('/evals/scorecard').catch(() => null)]);
+        mc.data = d; mc.evals = e; mc.err = '';
+      } catch (err) { mc.err = 'Could not refresh: ' + (err && err.message || 'offline') + (mc.data ? ' (showing last data)' : ''); }
+      if (view === 'mission') renderMission();
+    }
+    const MC_STATUS = {
+      SUCCEEDED: ['success', 'Shipped'], PARTIALLY_SUCCEEDED: ['warning', 'Partial'], BLOCKED: ['danger', 'Blocked'], FAILED: ['danger', 'Failed'],
+      BUDGET_EXHAUSTED: ['warning', 'Budget exhausted'], RETRYING: ['info', 'Retrying'], NO_WORK: ['neutral', 'No work'],
+    };
+    const mcBadge = (st) => { const [k, l] = MC_STATUS[st] || ['neutral', human(st)]; return `<span class="badge ${k}">${esc(l)}</span>`; };
+    const mcShort = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+    const mcWhat = (r) => (r.feature || 'No feature') + (r.milestone ? ' — ' + r.milestone : '') + (r.milestone_seq ? ` (${r.milestone_seq}/${r.milestones})` : '');
+    const mcLink = (url) => url ? `<a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">${icon('external', 14)}Open it</a>` : '';
+    function mcBar(pct, cls) { return `<div class="bar ${cls || ''}"><span style="width:${Math.max(0, Math.min(100, pct || 0))}%"></span></div>`; }
+    function renderMission() {
+      const d = mc.data;
+      $('#mcErr').textContent = mc.err;
+      if (!d) {
+        if (mc.err) $('#mcHero').innerHTML = `<div class="mc-sub">${esc(mc.err)}</div>`;
+        return;
+      }
+      const r = d.last_run, live = d.live || {};
+      // Hero
+      if (!r) $('#mcHero').innerHTML = '<div class="mc-h">Last run</div><div class="mc-sub">No runs yet.</div>';
+      else {
+        const isLive = live.state === 'live';
+        const bits = [];
+        if (r.status === 'SUCCEEDED' || r.status === 'PARTIALLY_SUCCEEDED') {
+          bits.push(`${fmtNum(r.tests_passed)} tests pass`, `criteria ${r.criteria}`);
+          if (r.reviewers && r.reviewers.length) bits.push(`${r.reviewers.length} reviewer${r.reviewers.length > 1 ? 's' : ''} agreed`);
+          if (r.qa && r.qa.journeys) bits.push(`browser journeys ${r.qa.journeys}`);
+        }
+        $('#mcHero').innerHTML = `<div class="mc-h">Last run</div>
+          <div class="mc-row">${mcBadge(r.status)}<span class="badge ${isLive ? 'success' : 'warning'}">${isLive ? 'Live' : 'Waiting to deploy'}</span>${r.commit ? `<span class="tag mono">${esc(r.commit)}</span>` : ''}<span class="mc-sub">${esc(ago(r.finished_at || r.started_at))}</span></div>
+          <h2>${esc(mcWhat(r))}</h2>
+          ${bits.length ? `<div class="mc-checks">${esc(bits.join(' · '))}</div>` : ''}
+          ${r.status === 'FAILED' && r.error ? `<div class="mc-err">${esc(String(r.error).split('\n')[0])}</div>` : ''}
+          <div class="mc-row">${mcLink(r.url)}</div>`;
+      }
+      // Week
+      const wk = d.shipped_last7_days || d.shipped_last_7_days || [];
+      $('#mcWeek').innerHTML = `<div class="mc-h">Shipped this week (${wk.length})</div>` + (wk.length
+        ? wk.map((x) => `<div class="mc-li"><span class="d">${esc(mcShort(x.started_at))}</span><span class="t">${esc(mcWhat(x))}</span>${x.url ? `<a class="link" href="${esc(x.url)}" target="_blank" rel="noopener">Open</a>` : ''}</div>`).join('')
+        : '<div class="mc-sub">Nothing shipped in the last 7 days.</div>');
+      // Building
+      const a = d.active_feature;
+      const MSI = { done: 'checkCircle', in_progress: 'play', blocked: 'alert' };
+      $('#mcBuilding').innerHTML = '<div class="mc-h">Building now</div>' + (a
+        ? `<div style="font-weight:600;overflow-wrap:anywhere">${esc(a.title)}</div><div class="mc-row" style="margin:8px 0">${'<div style="flex:1;min-width:80px">' + mcBar(a.total ? a.done / a.total * 100 : 0) + '</div>'}<span class="mc-sub">${a.done}/${a.total}</span></div>`
+          + (a.milestones || []).map((m) => `<div class="mc-ms ${esc(m.status)}">${icon(MSI[m.status] || 'circle', 15)}<span>${esc(m.seq)}. ${esc(m.title)}</span></div>`).join('')
+        : '<div class="mc-sub">Nothing in progress.</div>');
+      // Next / blocked
+      const nx = d.next_up || [], bl = d.blocked || [];
+      $('#mcNext').innerHTML = '<div class="mc-h">Next up</div>' + (nx.length ? nx.map((n) => `<div class="mc-li"><span class="t">${esc(n.title)}</span><span class="d">${esc(n.status)}</span></div>`).join('') : '<div class="mc-sub">Queue is empty.</div>')
+        + `<div class="mc-h" style="margin-top:16px">Blocked</div>` + (bl.length ? bl.map((b) => `<div class="mc-li" style="display:block"><div>${esc(b.title)}</div><div class="mc-sub">${esc(String(b.reason || 'no reason recorded').split('\n')[0])}</div></div>`).join('') : '<div class="mc-sub">Nothing blocked.</div>');
+      // Today
+      const t = d.today || {}, br = d.llm || {};
+      const nr = d.next_run ? new Date(d.next_run) : null;
+      const nrTxt = nr && !Number.isNaN(nr.getTime()) ? nr.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+      $('#mcToday').innerHTML = `<div class="mc-h">Today</div><div class="mc-stats">
+        <div class="mc-stat"><div class="v">${fmtNum(t.calls)}${t.eval_calls ? ` <small class="muted" style="font-size:12px;font-weight:400">(${fmtNum(t.eval_calls)} evals)</small>` : ''}</div><div class="k">LLM calls</div></div>
+        <div class="mc-stat"><div class="v">$${(Number(t.cost_usd) || 0).toFixed(2)}</div><div class="k">Cost</div></div>
+        <div class="mc-stat"><div class="v">${esc(br.breaker || 'closed')}</div><div class="k">LLM breaker${br.until ? ' until ' + esc(new Date(br.until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) : ''}</div></div>
+        <div class="mc-stat"><div class="v" style="font-size:15px">${esc(nrTxt)}</div><div class="k">Next run</div></div></div>`;
+      // Evals
+      const ev = mc.evals, ags = (ev && ev.agents && ev.agents.length) ? ev.agents : null;
+      let eh = '<div class="mc-h">Agent quality (evals)</div>';
+      if (!ags) eh += '<div class="mc-sub">No eval runs yet — the first baseline runs automatically after deploy.</div>';
+      else {
+        eh += ags.map((g) => { const pr = g.pass_rate; return `<div class="mc-ag"><span class="n">${esc(g.agent)}</span>${mcBar(pr, pr == null ? '' : pr < 50 ? 'low' : pr < 80 ? 'mid' : '')}<span class="p">${pr == null ? '–' : esc(pr) + '%'}</span>
+          <span class="meta">${g.bugs ? `caught ${esc(g.caught)}/${esc(g.bugs)} bugs · ` : ''}${g.goods ? `${esc(g.false_rejects)} false reject${g.false_rejects === 1 ? '' : 's'} · ` : ''}${esc(g.errors)} error${g.errors === 1 ? '' : 's'}</span></div>`; }).join('');
+        const ms = (ev.models || []).slice().sort((x, y) => y.pass_rate - x.pass_rate || y.scored - x.scored).slice(0, 6);
+        if (ms.length) eh += `<div class="mc-h" style="margin-top:16px">Models</div><table class="mc-table"><thead><tr><th>Agent</th><th>Model</th><th>Pass</th><th>n</th></tr></thead><tbody>${ms.map((m) => `<tr><td>${esc(m.agent)}</td><td title="${esc(m.model)}">${esc(m.model)}</td><td>${esc(m.pass_rate)}%</td><td>${esc(m.scored)}</td></tr>`).join('')}</tbody></table>`;
+        const fl = ev.failing_now || [];
+        if (fl.length) eh += `<div class="mc-h" style="margin-top:16px">Failing now (${fl.length})</div>` + fl.slice(0, 8).map((f) => `<div class="mc-fail"><span class="mono">${esc(f.case_id)}</span> <span class="muted">${esc(String(f.detail || '').split('\n')[0].slice(0, 160))}</span></div>`).join('');
+        const lr = ev.last_run;
+        eh += `<div class="mc-sub" style="margin-top:12px">Last eval run ${esc(lr ? ago(lr.started_at) : 'never')} · ${esc(ev.total_cases ?? '?')} cases</div>`;
+      }
+      $('#mcEvals').innerHTML = eh;
+      $('#mcTg').textContent = 'Telegram: ' + (d.notifications && d.notifications.telegram ? 'on' : 'off');
+    }
+    document.addEventListener('click', async (e) => {
+      const b = e.target.closest('#mcCopy');
+      if (!b) return;
+      try {
+        const res = await fetch('/api/digest');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+        else { const ta = document.createElement('textarea'); ta.value = text; document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+        toast('Digest copied', 'success');
+      } catch (err) { toast('Could not copy digest: ' + err.message, 'error'); }
+    });
 
     // ---------- Delivery ----------
     const DSTATUS = {
@@ -2334,7 +2492,7 @@
     $$('[data-icon]').forEach((el) => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon, +el.dataset.size || 16)));
     setThemeIcon();
     renderModes();
-    setView(location.hash.slice(1) || 'overview');
+    setView(location.hash.slice(1) || 'mission');
     if ('IntersectionObserver' in window) {
       const f = $('#ovFrame');
       const io = new IntersectionObserver((entries) => {

@@ -31,7 +31,8 @@ import {
 import { createIteration, transition, currentState, unfinishedIterations, TERMINAL, type DeliveryState } from "./state.js";
 import { recoverMilestone, type RecoveryInput, type RecoveryDecision } from "../agents/recovery.js";
 import { probeRuntime, pathsToProbe, type RuntimeProbe } from "./runtime.js";
-import { acceptanceTest, qaCheck } from "../agents/qa.js";
+import { acceptanceTest, qaCheck, withJourneyResults } from "../agents/qa.js";
+import type { Journey } from "./browser.js";
 import { analyseDiff, verifyChange, addReview, gatesPassed, type VerificationReport } from "./verify.js";
 import {
   classifyFailure, correctiveStrategy, rootCause, retryPolicy, backoffDelay, scheduleRetry, dueRetry, consumeRetry, cancelRetries,
@@ -98,7 +99,7 @@ export interface DeliveryDeps {
   /** Recovery agent: diagnoses repeated failures and reduces scope. */
   recover: (input: RecoveryInput) => Promise<RecoveryDecision>;
   /** Start the built app and request its pages (runtime evidence); null = skip. */
-  probeRuntime: ((dir: string, paths: string[]) => Promise<RuntimeProbe>) | null;
+  probeRuntime: ((dir: string, paths: string[], opts?: { journeys?: Journey[] }) => Promise<RuntimeProbe>) | null;
   pushFiles: (appDir: string, files: string[]) => Promise<{ success: boolean; error?: string }>;
   git: DeliveryGit;
   sleep: (ms: number) => Promise<void>;
@@ -548,6 +549,13 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
             const f = classifyFailure(e);
             if (f.failureClass !== "transient") { finishAttempt(attemptId, "failed", f); handleStop(ctx, f); }
             log.warn({ error: (e as Error).message }, "QA agent unavailable; relying on the runtime gate");
+          }
+          // Run the agent's user journeys in a real browser against the change.
+          if (verdict?.journeys?.length && deps.probeRuntime) {
+            try {
+              const j = await deps.probeRuntime(ctx.worktree.buildDir, [], { journeys: verdict.journeys });
+              verdict = withJourneyResults(verdict, j.journeys);
+            } catch (e) { log.warn({ error: (e as Error).message }, "Browser journeys could not run"); }
           }
           if (verdict) {
             const qc = qaCheck(verdict);

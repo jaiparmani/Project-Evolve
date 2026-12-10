@@ -1,0 +1,751 @@
+[
+  {
+    "id": "plan-kanban-drag-drop",
+    "agent": "plan",
+    "kind": "good",
+    "title": "Plan \"Kanban board with drag-and-drop\" into small, shippable milestones",
+    "source": "production:feature:ur01ui3IjRdCZqTWQPvHA",
+    "input": {
+      "feature": {
+        "title": "Kanban board with drag-and-drop",
+        "description": "A Trello-style board for planning work: To do, In progress and Done columns, draggable cards with labels and due dates, saved locally."
+      },
+      "ctx": {
+        "files": [
+          {
+            "path": "public/styles/layout.css",
+            "size": 879
+          },
+          {
+            "path": "public/todos/app.js",
+            "size": 4779
+          },
+          {
+            "path": "public/todos/index.html",
+            "size": 1832
+          },
+          {
+            "path": "public/todos/styles.css",
+            "size": 1047
+          },
+          {
+            "path": "public/tools/calculator.css",
+            "size": 175
+          },
+          {
+            "path": "public/tools/calculator.js",
+            "size": 637
+          },
+          {
+            "path": "public/tools/habits.css",
+            "size": 396
+          },
+          {
+            "path": "public/tools/habits.js",
+            "size": 3619
+          },
+          {
+            "path": "public/tools/json-formatter.css",
+            "size": 139
+          },
+          {
+            "path": "public/tools/json-formatter.js",
+            "size": 660
+          },
+          {
+            "path": "public/tools/nav.js",
+            "size": 1210
+          },
+          {
+            "path": "public/tools/pomodoro.css",
+            "size": 91
+          },
+          {
+            "path": "public/tools/pomodoro.js",
+            "size": 1592
+          },
+          {
+            "path": "public/tools/todos.js",
+            "size": 1551
+          },
+          {
+            "path": "src/controllers/todoController.ts",
+            "size": 1355
+          },
+          {
+            "path": "src/habits/store.ts",
+            "size": 1671
+          },
+          {
+            "path": "src/habits/streak.ts",
+            "size": 1854
+          },
+          {
+            "path": "src/kanban/store.ts",
+            "size": 1576
+          },
+          {
+            "path": "src/middleware/layoutMiddleware.ts",
+            "size": 3347
+          },
+          {
+            "path": "src/models/todo.ts",
+            "size": 78
+          },
+          {
+            "path": "src/repositories/todoRepository.ts",
+            "size": 773
+          },
+          {
+            "path": "src/routes/habitRoutes.ts",
+            "size": 2771
+          },
+          {
+            "path": "src/routes/kanbanRoutes.ts",
+            "size": 630
+          },
+          {
+            "path": "src/routes/todoRoutes.ts",
+            "size": 354
+          },
+          {
+            "path": "src/server.ts",
+            "size": 6202
+          },
+          {
+            "path": "src/views/home.html",
+            "size": 73
+          },
+          {
+            "path": "src/views/layout.html",
+            "size": 1184
+          },
+          {
+            "path": "src/views/tools/calculator.html",
+            "size": 374
+          },
+          {
+            "path": "src/views/tools/habits.html",
+            "size": 434
+          },
+          {
+            "path": "src/views/tools/json-formatter.html",
+            "size": 263
+          },
+          {
+            "path": "src/views/tools/notes.html",
+            "size": 63
+          },
+          {
+            "path": "src/views/tools/overview.html",
+            "size": 604
+          },
+          {
+            "path": "src/views/tools/pomodoro.html",
+            "size": 264
+          },
+          {
+            "path": "src/views/tools/todos.html",
+            "size": 263
+          },
+          {
+            "path": "test/allRoutes.test.mjs",
+            "size": 1220
+          },
+          {
+            "path": "test/assets.test.mjs",
+            "size": 1854
+          },
+          {
+            "path": "test/calculator.test.mjs",
+            "size": 1092
+          },
+          {
+            "path": "test/habitsApi.test.mjs",
+            "size": 4714
+          },
+          {
+            "path": "test/habitsPage.test.mjs",
+            "size": 675
+          },
+          {
+            "path": "test/habitsStreak.test.mjs",
+            "size": 2088
+          },
+          {
+            "path": "test/helpers/server.mjs",
+            "size": 598
+          },
+          {
+            "path": "test/jsonFormatter.test.mjs",
+            "size": 596
+          },
+          {
+            "path": "test/kanbanApi.test.mjs",
+            "size": 1168
+          },
+          {
+            "path": "test/navigationAccessibility.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/overview.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/pomodoro.test.mjs",
+            "size": 620
+          },
+          {
+            "path": "test/responsive.test.mjs",
+            "size": 583
+          },
+          {
+            "path": "test/router.test.mjs",
+            "size": 1495
+          },
+          {
+            "path": "test/server.test.mjs",
+            "size": 1399
+          },
+          {
+            "path": "test/todoApi.test.ts",
+            "size": 1162
+          },
+          {
+            "path": "test/todos.test.js",
+            "size": 836
+          },
+          {
+            "path": "test/todosPage.test.mjs",
+            "size": 463
+          },
+          {
+            "path": "test/tools.test.mjs",
+            "size": 2461
+          }
+        ],
+        "scripts": {
+          "build": "tsc",
+          "start": "npm run build && node dist/server.js",
+          "test": "tsc && node --test \"test/**/*.test.mjs\"",
+          "lint": "eslint . --ext .js,.ts"
+        },
+        "dependencies": [
+          "express",
+          "helmet"
+        ],
+        "testConvention": "node:test files in test/*.test.mjs using test/helpers/server.mjs",
+        "outline": ""
+      }
+    },
+    "expect": {
+      "minMilestones": 2,
+      "maxMilestones": 6,
+      "maxFilesPerMilestone": 4,
+      "minCriteria": 2,
+      "maxCriteria": 4
+    }
+  },
+  {
+    "id": "plan-expense-tracker",
+    "agent": "plan",
+    "kind": "good",
+    "title": "Plan \"Expense and budget tracker with charts\" into small, shippable milestones",
+    "source": "production:feature:p5_1bfkZho-KbwNp2t157",
+    "input": {
+      "feature": {
+        "title": "Expense and budget tracker with charts",
+        "description": "Log income and expenses by category, set monthly budgets, and see where money goes with a donut chart and a monthly trend, all without external libraries."
+      },
+      "ctx": {
+        "files": [
+          {
+            "path": "public/styles/layout.css",
+            "size": 879
+          },
+          {
+            "path": "public/todos/app.js",
+            "size": 4779
+          },
+          {
+            "path": "public/todos/index.html",
+            "size": 1832
+          },
+          {
+            "path": "public/todos/styles.css",
+            "size": 1047
+          },
+          {
+            "path": "public/tools/calculator.css",
+            "size": 175
+          },
+          {
+            "path": "public/tools/calculator.js",
+            "size": 637
+          },
+          {
+            "path": "public/tools/habits.css",
+            "size": 396
+          },
+          {
+            "path": "public/tools/habits.js",
+            "size": 3619
+          },
+          {
+            "path": "public/tools/json-formatter.css",
+            "size": 139
+          },
+          {
+            "path": "public/tools/json-formatter.js",
+            "size": 660
+          },
+          {
+            "path": "public/tools/nav.js",
+            "size": 1210
+          },
+          {
+            "path": "public/tools/pomodoro.css",
+            "size": 91
+          },
+          {
+            "path": "public/tools/pomodoro.js",
+            "size": 1592
+          },
+          {
+            "path": "public/tools/todos.js",
+            "size": 1551
+          },
+          {
+            "path": "src/controllers/todoController.ts",
+            "size": 1355
+          },
+          {
+            "path": "src/habits/store.ts",
+            "size": 1671
+          },
+          {
+            "path": "src/habits/streak.ts",
+            "size": 1854
+          },
+          {
+            "path": "src/kanban/store.ts",
+            "size": 1576
+          },
+          {
+            "path": "src/middleware/layoutMiddleware.ts",
+            "size": 3347
+          },
+          {
+            "path": "src/models/todo.ts",
+            "size": 78
+          },
+          {
+            "path": "src/repositories/todoRepository.ts",
+            "size": 773
+          },
+          {
+            "path": "src/routes/habitRoutes.ts",
+            "size": 2771
+          },
+          {
+            "path": "src/routes/kanbanRoutes.ts",
+            "size": 630
+          },
+          {
+            "path": "src/routes/todoRoutes.ts",
+            "size": 354
+          },
+          {
+            "path": "src/server.ts",
+            "size": 6202
+          },
+          {
+            "path": "src/views/home.html",
+            "size": 73
+          },
+          {
+            "path": "src/views/layout.html",
+            "size": 1184
+          },
+          {
+            "path": "src/views/tools/calculator.html",
+            "size": 374
+          },
+          {
+            "path": "src/views/tools/habits.html",
+            "size": 434
+          },
+          {
+            "path": "src/views/tools/json-formatter.html",
+            "size": 263
+          },
+          {
+            "path": "src/views/tools/notes.html",
+            "size": 63
+          },
+          {
+            "path": "src/views/tools/overview.html",
+            "size": 604
+          },
+          {
+            "path": "src/views/tools/pomodoro.html",
+            "size": 264
+          },
+          {
+            "path": "src/views/tools/todos.html",
+            "size": 263
+          },
+          {
+            "path": "test/allRoutes.test.mjs",
+            "size": 1220
+          },
+          {
+            "path": "test/assets.test.mjs",
+            "size": 1854
+          },
+          {
+            "path": "test/calculator.test.mjs",
+            "size": 1092
+          },
+          {
+            "path": "test/habitsApi.test.mjs",
+            "size": 4714
+          },
+          {
+            "path": "test/habitsPage.test.mjs",
+            "size": 675
+          },
+          {
+            "path": "test/habitsStreak.test.mjs",
+            "size": 2088
+          },
+          {
+            "path": "test/helpers/server.mjs",
+            "size": 598
+          },
+          {
+            "path": "test/jsonFormatter.test.mjs",
+            "size": 596
+          },
+          {
+            "path": "test/kanbanApi.test.mjs",
+            "size": 1168
+          },
+          {
+            "path": "test/navigationAccessibility.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/overview.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/pomodoro.test.mjs",
+            "size": 620
+          },
+          {
+            "path": "test/responsive.test.mjs",
+            "size": 583
+          },
+          {
+            "path": "test/router.test.mjs",
+            "size": 1495
+          },
+          {
+            "path": "test/server.test.mjs",
+            "size": 1399
+          },
+          {
+            "path": "test/todoApi.test.ts",
+            "size": 1162
+          },
+          {
+            "path": "test/todos.test.js",
+            "size": 836
+          },
+          {
+            "path": "test/todosPage.test.mjs",
+            "size": 463
+          },
+          {
+            "path": "test/tools.test.mjs",
+            "size": 2461
+          }
+        ],
+        "scripts": {
+          "build": "tsc",
+          "start": "npm run build && node dist/server.js",
+          "test": "tsc && node --test \"test/**/*.test.mjs\"",
+          "lint": "eslint . --ext .js,.ts"
+        },
+        "dependencies": [
+          "express",
+          "helmet"
+        ],
+        "testConvention": "node:test files in test/*.test.mjs using test/helpers/server.mjs",
+        "outline": ""
+      }
+    },
+    "expect": {
+      "minMilestones": 2,
+      "maxMilestones": 6,
+      "maxFilesPerMilestone": 4,
+      "minCriteria": 2,
+      "maxCriteria": 4
+    }
+  },
+  {
+    "id": "plan-today-home",
+    "agent": "plan",
+    "kind": "good",
+    "title": "Plan \"Today home screen: habits, due todos and a daily summary\" into small, shippable milestones",
+    "source": "production:feature:zrcY3WK7_ckhbVVAZFR_a",
+    "input": {
+      "feature": {
+        "title": "Today home screen: habits, due todos and a daily summary",
+        "description": "A Today screen at / that is the app's home: today's habits with one-tap check-in, todos due today or overdue, and a short summary (habits done, todos left, current streaks). Built on the shared design system (tokens, cards, buttons, empty states, toasts), linked first in the shared navigation, with a JSON API (GET api/today, POST api/today/habits/:id/check) and tests.",
+        "acceptance": [
+          "GET / renders the Today page with today's habits, due todos and a summary, using the shared design system",
+          "A habit can be checked in with one tap and the summary updates",
+          "Today is the first item in the shared navigation"
+        ]
+      },
+      "ctx": {
+        "files": [
+          {
+            "path": "public/styles/layout.css",
+            "size": 879
+          },
+          {
+            "path": "public/todos/app.js",
+            "size": 4779
+          },
+          {
+            "path": "public/todos/index.html",
+            "size": 1832
+          },
+          {
+            "path": "public/todos/styles.css",
+            "size": 1047
+          },
+          {
+            "path": "public/tools/calculator.css",
+            "size": 175
+          },
+          {
+            "path": "public/tools/calculator.js",
+            "size": 637
+          },
+          {
+            "path": "public/tools/habits.css",
+            "size": 396
+          },
+          {
+            "path": "public/tools/habits.js",
+            "size": 3619
+          },
+          {
+            "path": "public/tools/json-formatter.css",
+            "size": 139
+          },
+          {
+            "path": "public/tools/json-formatter.js",
+            "size": 660
+          },
+          {
+            "path": "public/tools/nav.js",
+            "size": 1210
+          },
+          {
+            "path": "public/tools/pomodoro.css",
+            "size": 91
+          },
+          {
+            "path": "public/tools/pomodoro.js",
+            "size": 1592
+          },
+          {
+            "path": "public/tools/todos.js",
+            "size": 1551
+          },
+          {
+            "path": "src/controllers/todoController.ts",
+            "size": 1355
+          },
+          {
+            "path": "src/habits/store.ts",
+            "size": 1671
+          },
+          {
+            "path": "src/habits/streak.ts",
+            "size": 1854
+          },
+          {
+            "path": "src/kanban/store.ts",
+            "size": 1576
+          },
+          {
+            "path": "src/middleware/layoutMiddleware.ts",
+            "size": 3347
+          },
+          {
+            "path": "src/models/todo.ts",
+            "size": 78
+          },
+          {
+            "path": "src/repositories/todoRepository.ts",
+            "size": 773
+          },
+          {
+            "path": "src/routes/habitRoutes.ts",
+            "size": 2771
+          },
+          {
+            "path": "src/routes/kanbanRoutes.ts",
+            "size": 630
+          },
+          {
+            "path": "src/routes/todoRoutes.ts",
+            "size": 354
+          },
+          {
+            "path": "src/server.ts",
+            "size": 6202
+          },
+          {
+            "path": "src/views/home.html",
+            "size": 73
+          },
+          {
+            "path": "src/views/layout.html",
+            "size": 1184
+          },
+          {
+            "path": "src/views/tools/calculator.html",
+            "size": 374
+          },
+          {
+            "path": "src/views/tools/habits.html",
+            "size": 434
+          },
+          {
+            "path": "src/views/tools/json-formatter.html",
+            "size": 263
+          },
+          {
+            "path": "src/views/tools/notes.html",
+            "size": 63
+          },
+          {
+            "path": "src/views/tools/overview.html",
+            "size": 604
+          },
+          {
+            "path": "src/views/tools/pomodoro.html",
+            "size": 264
+          },
+          {
+            "path": "src/views/tools/todos.html",
+            "size": 263
+          },
+          {
+            "path": "test/allRoutes.test.mjs",
+            "size": 1220
+          },
+          {
+            "path": "test/assets.test.mjs",
+            "size": 1854
+          },
+          {
+            "path": "test/calculator.test.mjs",
+            "size": 1092
+          },
+          {
+            "path": "test/habitsApi.test.mjs",
+            "size": 4714
+          },
+          {
+            "path": "test/habitsPage.test.mjs",
+            "size": 675
+          },
+          {
+            "path": "test/habitsStreak.test.mjs",
+            "size": 2088
+          },
+          {
+            "path": "test/helpers/server.mjs",
+            "size": 598
+          },
+          {
+            "path": "test/jsonFormatter.test.mjs",
+            "size": 596
+          },
+          {
+            "path": "test/kanbanApi.test.mjs",
+            "size": 1168
+          },
+          {
+            "path": "test/navigationAccessibility.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/overview.test.mjs",
+            "size": 662
+          },
+          {
+            "path": "test/pomodoro.test.mjs",
+            "size": 620
+          },
+          {
+            "path": "test/responsive.test.mjs",
+            "size": 583
+          },
+          {
+            "path": "test/router.test.mjs",
+            "size": 1495
+          },
+          {
+            "path": "test/server.test.mjs",
+            "size": 1399
+          },
+          {
+            "path": "test/todoApi.test.ts",
+            "size": 1162
+          },
+          {
+            "path": "test/todos.test.js",
+            "size": 836
+          },
+          {
+            "path": "test/todosPage.test.mjs",
+            "size": 463
+          },
+          {
+            "path": "test/tools.test.mjs",
+            "size": 2461
+          }
+        ],
+        "scripts": {
+          "build": "tsc",
+          "start": "npm run build && node dist/server.js",
+          "test": "tsc && node --test \"test/**/*.test.mjs\"",
+          "lint": "eslint . --ext .js,.ts"
+        },
+        "dependencies": [
+          "express",
+          "helmet"
+        ],
+        "testConvention": "node:test files in test/*.test.mjs using test/helpers/server.mjs",
+        "outline": ""
+      }
+    },
+    "expect": {
+      "minMilestones": 2,
+      "maxMilestones": 6,
+      "maxFilesPerMilestone": 4,
+      "minCriteria": 2,
+      "maxCriteria": 4
+    }
+  }
+]

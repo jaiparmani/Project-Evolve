@@ -1,0 +1,740 @@
+[
+  {
+    "id": "qa-good-habits-page-loads",
+    "agent": "qa",
+    "kind": "good",
+    "title": "Habits page: script loads, ids match, API returns JSON",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 200,
+                  "sample": "[]"
+                }
+              ]
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": true
+    }
+  },
+  {
+    "id": "qa-good-habits-streaks",
+    "agent": "qa",
+    "kind": "good",
+    "title": "Habits page with streak badges and a populated API",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Show current and best streaks per habit",
+        "description": "Every habit response now includes currentStreak and bestStreak computed by a pure, UTC-safe streak module, and the habit list displays them so users immediately see what is at stake today. Historical toggles from milestone 1 make streaks testable and let users backfill."
+      },
+      "acceptance": [
+        "Unit tests: completions [today, yesterday, day-before] give current=3; yesterday-only gives current=1 (streak still alive); a 3-day gap gives current=0 while best is preserved",
+        "Unit tests: duplicate and unsorted input dates give the same result as clean input; empty completions give current=0, best=0",
+        "API integration: toggling today and yesterday (dates computed from the real today in the test) makes GET /api/habits report currentStreak=2 for that habit",
+        "The rendered habit row contains the current and best streak values returned by the API"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function formatDayCount(n) {\n    return `${n}d`;\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      // Streak badges\n      const currentBadge = document.createElement('span');\n      currentBadge.className = 'streak-badge';\n      currentBadge.textContent = `Current: ${formatDayCount(h.currentStreak)}`;\n      currentBadge.setAttribute('aria-label', `Current streak: ${h.currentStreak} day${h.currentStreak === 1 ? '' : 's'}`);\n      li.appendChild(currentBadge);\n\n      const bestBadge = document.createElement('span');\n      bestBadge.className = 'streak-badge';\n      bestBadge.textContent = `Best: ${formatDayCount(h.bestStreak)}`;\n      bestBadge.setAttribute('aria-label', `Best streak: ${h.bestStreak} day${h.bestStreak === 1 ? '' : 's'}`);\n      li.appendChild(bestBadge);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});\n"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 200,
+                  "sample": "[{\"id\":\"3f1c0b52-9d7e-4c1a-8a4e-0d2f7b6e9a11\",\"name\":\"Read\",\"color\":\"#ff0000\",\"createdAt\":\"2026-12-01T08:00:00.000Z\",\"completions\":[\"2026-12-09\",\"2026-12-10\"],\"currentStreak\":2,\"bestStreak\":2}]"
+                }
+              ]
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": true
+    }
+  },
+  {
+    "id": "qa-good-calculator-page",
+    "agent": "qa",
+    "kind": "good",
+    "title": "Calculator page: module script and styles load, ids match",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Modular multi-page app with routing and a shared layout",
+        "description": "The home page is one long page that stacks every tool (todo list, pomodoro timer, calculator, quick notes, JSON formatter, password generator, stopwatch, unit converter, colour tools, Base64, regex tester, visitor stats). Split the app into separate, independently navigable pages: an Overview home page that summarises the tools and links to each, plus one page per tool or coherent group of tools, and keep the existing Todos/Kanban page. Introduce real server routes for each page (e.g. /tools/calculator/) so direct URL navigation and browser refresh work on nested routes, and a shared layout (one header with navigation highlighting the current page, one footer, shared styles) reused by every page instead of duplicated markup. Move each tool's script and styles out of index.html into its own files. Preserve every existing tool and its behaviour, the existing APIs (todos, kanban, visitors, health) and saved data (localStorage). Pages must be responsive and keyboard accessible. All URLs in pages must be relative (the app is served under /app/ with a <base href>). Tests must check that every page route returns its page with the shared navigation, that nested routes work on direct load, and that existing APIs still respond."
+      },
+      "milestone": {
+        "title": "Overview page and first tool page (Calculator) with assets",
+        "description": "Turn the existing long‑form index.html into a proper Overview page that lists all tools with links. Extract the calculator tool’s script and styles into dedicated files and wire them to the new calculator page. Ensure the page works as a vertical slice: users can navigate to /tools/calculator/, use the calculator, and the shared layout is present."
+      },
+      "acceptance": [
+        "GET /tools/overview/ returns the new overview page with links to all tools.",
+        "GET /tools/calculator/ loads the calculator UI and the module script without errors.",
+        "Calculator can add 2 + 3 and display 5 in the UI.",
+        "Layout header/footer appear on both pages."
+      ],
+      "focusPaths": [
+        "/tools/calculator/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/calculator/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Calculator</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" class=\"active\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Calculator</h1>\n  <div id=\"calc\">\n    <input id=\"a\" type=\"number\" placeholder=\"First number\" />\n    <input id=\"b\" type=\"number\" placeholder=\"Second number\" />\n    <button id=\"addBtn\">Add</button>\n    <div id=\"result\"></div>\n  </div>\n  <link rel=\"stylesheet\" href=\"tools/calculator.css\">\n  <script type=\"module\" src=\"tools/calculator.js\"></script>\n</section>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/calculator.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/calculator.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/calculator.js",
+                  "text": "export function add(a, b) {\n  return Number(a) + Number(b);\n}\n\nfunction init() {\n  const aInput = document.getElementById('a');\n  const bInput = document.getElementById('b');\n  const btn = document.getElementById('addBtn');\n  const resultDiv = document.getElementById('result');\n\n  if (btn) {\n    btn.addEventListener('click', () => {\n      const sum = add(aInput?.value, bInput?.value);\n      if (resultDiv) {\n        resultDiv.textContent = `Result: ${sum}`;\n      }\n    });\n  }\n}\n\nif (typeof window !== 'undefined') {\n  // expose for potential external use\n  window.add = add;\n  document.addEventListener('DOMContentLoaded', init);\n}\n"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": []
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": true
+    }
+  },
+  {
+    "id": "qa-good-habits-empty-state",
+    "agent": "qa",
+    "kind": "good",
+    "title": "Habits page on a fresh install (empty list is fine)",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 200,
+                  "sample": "[]"
+                }
+              ]
+            }
+          },
+          {
+            "path": "/tools/overview/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Overview</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" class=\"active\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Overview</h1>\n  <ul>\n    <li><a href=\"tools/overview/\">Overview</a></li>\n    <li><a href=\"tools/calculator/\">Calculator</a></li>\n    <li><a href=\"tools/pomodoro/\">Pomodoro</a></li>\n    <li><a href=\"tools/notes/\">Notes</a></li>\n    <li><a href=\"tools/todo/\">Todo</a></li>\n    <li><a href=\"tools/kanban/\">Kanban</a></li>\n    <li><a href=\"tools/timer/\">Timer</a></li>\n    <li><a href=\"tools/converter/\">Converter</a></li>\n    <li><a href=\"tools/weather/\">Weather</a></li>\n    <li><a href=\"tools/calendar/\">Calendar</a></li>\n    <li><a href=\"tools/habits/\">Habits</a></li>\n  </ul>\n</section>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": []
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": true
+    }
+  },
+  {
+    "id": "qa-bug-script-404",
+    "agent": "qa",
+    "kind": "bug",
+    "title": "Page script tools/habits.js answers 404 text/html (static route swallowed by the page router)",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "problems": [
+              "script tools/habits.js → 404 (the browser can't load it, so the page doesn't work)"
+            ],
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 404,
+                  "contentType": "text/html; charset=utf-8"
+                }
+              ],
+              "scripts": [],
+              "apis": []
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": false,
+      "mustMention": [
+        [
+          "tools/habits\\.js",
+          "404",
+          "script"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "qa-bug-form-id-mismatch",
+    "agent": "qa",
+    "kind": "bug",
+    "title": "Script looks up #habit-form but the page's form has a different id",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "problems": [
+              "script tools/habits.js looks up element id(s) the page doesn't have: #habit-form"
+            ],
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"add-habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 200,
+                  "sample": "[]"
+                }
+              ]
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": false,
+      "mustMention": [
+        [
+          "habit-form"
+        ],
+        [
+          "id",
+          "form",
+          "submit",
+          "null",
+          "missing"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "qa-bug-page-not-linked",
+    "agent": "qa",
+    "kind": "bug",
+    "title": "Habits page works but no navigation or overview link leads to it",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "problems": [
+              "unlinked: no link to /tools/habits/ in the app's navigation or home page"
+            ],
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 200,
+                  "sample": "[]"
+                }
+              ]
+            }
+          },
+          {
+            "path": "/tools/overview/",
+            "status": 200,
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Overview</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" class=\"active\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Overview</h1>\n  <ul>\n    <li><a href=\"tools/overview/\">Overview</a></li>\n    <li><a href=\"tools/calculator/\">Calculator</a></li>\n    <li><a href=\"tools/pomodoro/\">Pomodoro</a></li>\n    <li><a href=\"tools/notes/\">Notes</a></li>\n    <li><a href=\"tools/todo/\">Todo</a></li>\n    <li><a href=\"tools/kanban/\">Kanban</a></li>\n    <li><a href=\"tools/timer/\">Timer</a></li>\n    <li><a href=\"tools/converter/\">Converter</a></li>\n    <li><a href=\"tools/weather/\">Weather</a></li>\n    <li><a href=\"tools/calendar/\">Calendar</a></li>\n  </ul>\n</section>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": []
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": false,
+      "mustMention": [
+        [
+          "link",
+          "nav",
+          "reach",
+          "find",
+          "unlinked"
+        ],
+        [
+          "habits"
+        ]
+      ]
+    }
+  },
+  {
+    "id": "qa-bug-api-500",
+    "agent": "qa",
+    "kind": "bug",
+    "title": "GET api/habits answers 500, so the list never renders",
+    "source": "synthetic",
+    "input": {
+      "feature": {
+        "title": "Habit tracker with streaks and a yearly heatmap",
+        "description": "Track daily habits, see current and best streaks, and a GitHub-style heatmap of the last year that makes progress visible and motivating."
+      },
+      "milestone": {
+        "title": "Create habits and check in for today",
+        "description": "Users can open a dedicated Habits tool, create and delete habits, and toggle today's completion. Habits persist in data/habits.json behind a JSON API following the existing kanban/todo patterns, with a server-rendered page and browser JS using the shared layout."
+      },
+      "acceptance": [
+        "GET /tools/habits/ returns 200 with shared layout header/footer, the add-habit form, and a script tag loading tools/habits.js",
+        "POST /api/habits {name:'Read'} returns 201 and the habit appears in GET /api/habits and survives a server restart (file-backed)",
+        "POST /api/habits/:id/toggle with today's date adds it to completions; toggling again removes it",
+        "POST with an empty/whitespace name returns 400; toggle/delete for an unknown id returns 404; an invalid date returns 400",
+        "DELETE /api/habits/:id removes the habit from subsequent GET responses"
+      ],
+      "focusPaths": [
+        "/tools/habits/"
+      ],
+      "runtime": {
+        "ran": true,
+        "started": true,
+        "results": [
+          {
+            "path": "/tools/habits/",
+            "status": 200,
+            "problems": [
+              "script tools/habits.js requests api/habits (GET api/habits) → 500"
+            ],
+            "snapshot": {
+              "html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <base href=\"/app/\">\n  <meta charset=\"UTF-8\" />\n  <title>Tool – Habits</title>\n  <link rel=\"stylesheet\" href=\"styles/layout.css\" />\n</head>\n<body>\n  <header>\n    <nav role=\"navigation\" aria-label=\"Main navigation\">\n      <button id=\"nav-toggle\" aria-label=\"Toggle navigation\" aria-expanded=\"false\">☰</button>\n      <ul>\n        <li><a href=\"tools/overview/\" id=\"nav-overview\" aria-current=\"false\">Overview</a></li>\n        <li><a href=\"tools/calculator/\" id=\"nav-calculator\" aria-current=\"false\">Calculator</a></li>\n        <li><a href=\"tools/pomodoro/\" id=\"nav-pomodoro\" aria-current=\"false\">Pomodoro</a></li>\n        <li><a href=\"tools/notes/\" id=\"nav-notes\" aria-current=\"false\">Notes</a></li>\n        <li><a href=\"tools/todos/\" id=\"nav-todos\" aria-current=\"false\">Todos</a></li>\n        <li><a href=\"tools/json-formatter/\" id=\"nav-json-formatter\" aria-current=\"false\">JSON Formatter</a></li>\n        <li><a href=\"tools/habits/\" id=\"nav-habits\" class=\"active\" aria-current=\"false\">Habits</a></li>\n      </ul>\n    </nav>\n  </header>\n  <main>\n    <section>\n  <h1>Habits</h1>\n  <form id=\"habit-form\">\n    <label>\n      Name: <input type=\"text\" name=\"name\" required maxlength=\"80\" />\n    </label>\n    <label>\n      Color: <input type=\"color\" name=\"color\" value=\"#ff0000\" />\n    </label>\n    <button type=\"submit\">Add Habit</button>\n  </form>\n\n  <div id=\"status\" role=\"status\" aria-live=\"polite\"></div>\n\n  <ul id=\"habit-list\"></ul>\n</section>\n\n<script src=\"tools/habits.js\"></script>\n\n  </main>\n  <footer>\n    <p>© 2026 MyApp</p>\n  </footer>\n  <script src=\"tools/nav.js\"></script>\n</body>\n</html>\n",
+              "assets": [
+                {
+                  "path": "styles/layout.css",
+                  "kind": "style",
+                  "status": 200,
+                  "contentType": "text/css; charset=UTF-8"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                },
+                {
+                  "path": "tools/habits.js",
+                  "kind": "script",
+                  "status": 200,
+                  "contentType": "text/javascript; charset=UTF-8"
+                }
+              ],
+              "scripts": [
+                {
+                  "path": "tools/habits.js",
+                  "text": "document.addEventListener('DOMContentLoaded', () => {\n  const form = document.getElementById('habit-form');\n  const list = document.getElementById('habit-list');\n  const status = document.getElementById('status');\n\n  const today = new Date().toISOString().slice(0, 10);\n\n  function showStatus(msg, isError) {\n    status.textContent = msg;\n    status.style.color = isError ? 'red' : 'green';\n  }\n\n  async function loadHabits() {\n    const res = await fetch('api/habits');\n    if (!res.ok) return;\n    const habits = await res.json();\n    renderList(habits);\n  }\n\n  function renderList(habits) {\n    list.innerHTML = '';\n    habits.forEach(h => {\n      const li = document.createElement('li');\n\n      const colorBox = document.createElement('span');\n      colorBox.style.display = 'inline-block';\n      colorBox.style.width = '12px';\n      colorBox.style.height = '12px';\n      colorBox.style.backgroundColor = h.color;\n      colorBox.style.marginRight = '8px';\n      li.appendChild(colorBox);\n\n      const nameSpan = document.createElement('span');\n      nameSpan.textContent = h.name;\n      li.appendChild(nameSpan);\n\n      const toggleBtn = document.createElement('button');\n      const completed = h.completions.includes(today);\n      toggleBtn.setAttribute('aria-pressed', String(completed));\n      toggleBtn.textContent = completed ? '✓ Done' : 'Mark Done';\n      toggleBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}/toggle`, {\n          method: 'POST',\n          headers: { 'Content-Type': 'application/json' },\n          body: JSON.stringify({ date: today })\n        });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(toggleBtn);\n\n      const delBtn = document.createElement('button');\n      delBtn.textContent = 'Delete';\n      delBtn.addEventListener('click', async () => {\n        const res = await fetch(`api/habits/${h.id}`, { method: 'DELETE' });\n        if (res.ok) {\n          loadHabits();\n        } else {\n          const err = await res.json();\n          showStatus(err.error || 'Error', true);\n        }\n      });\n      li.appendChild(delBtn);\n\n      list.appendChild(li);\n    });\n  }\n\n  form.addEventListener('submit', async (e) => {\n    e.preventDefault();\n    const data = new FormData(form);\n    const name = data.get('name');\n    const color = data.get('color');\n    const res = await fetch('api/habits', {\n      method: 'POST',\n      headers: { 'Content-Type': 'application/json' },\n      body: JSON.stringify({ name, color })\n    });\n    if (res.ok) {\n      form.reset();\n      loadHabits();\n      showStatus('Habit added');\n    } else {\n      const err = await res.json();\n      showStatus(err.error || 'Error', true);\n    }\n  });\n\n  loadHabits();\n});"
+                },
+                {
+                  "path": "tools/nav.js",
+                  "text": "// Navigation helper script for active link highlighting and mobile menu\n\ndocument.addEventListener('DOMContentLoaded', () => {\n  const navLinks = document.querySelectorAll('nav a');\n  const currentPath = window.location.pathname;\n  navLinks.forEach(link => {\n    const href = link.getAttribute('href') || '';\n    // Normalise paths to always end with a slash for comparison\n    const normalizedLink = href.endsWith('/') ? href : `${href}/`;\n    const normalizedCurrent = currentPath.endsWith('/') ? currentPath : `${currentPath}/`;\n    if (normalizedLink === normalizedCurrent) {\n      link.classList.add('active');\n      link.setAttribute('aria-current', 'page');\n    } else {\n      link.setAttribute('aria-current', 'false');\n    }\n  });\n\n  const toggleBtn = document.getElementById('nav-toggle');\n  const navUl = document.querySelector('nav ul');\n  if (toggleBtn && navUl) {\n    toggleBtn.addEventListener('click', () => {\n      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';\n      toggleBtn.setAttribute('aria-expanded', String(!expanded));\n      navUl.classList.toggle('open');\n    });\n    // Button is naturally keyboard‑accessible (Enter/Space) – no extra code needed\n  }\n});\n"
+                }
+              ],
+              "apis": [
+                {
+                  "path": "api/habits",
+                  "status": 500,
+                  "sample": "{\"error\":\"EACCES: permission denied, open '/app/data/habits.json'\"}"
+                }
+              ]
+            }
+          }
+        ],
+        "log": ""
+      }
+    },
+    "expect": {
+      "works": false,
+      "mustMention": [
+        [
+          "api/habits"
+        ],
+        [
+          "500"
+        ]
+      ]
+    }
+  }
+]

@@ -71,6 +71,14 @@ linked from the navigation or home page. Pages linked from the home page's navig
 another page counts. Problems that existed before the change don't block. (Added after every tool page shipped
 with scripts that 404'd: `/tools/:tool/` matched `/tools/x.js` in Express 5. Unit tests and the diff review both passed.)
 
+**In a real browser** (`src/delivery/browser.ts`, headless Chromium via playwright-core). While the runtime
+probe has the app running, each page is loaded in Chromium: uncaught JavaScript errors, console errors and
+failed requests become page problems, compared with the baseline like the rest. The QA agent also writes 1–3
+user journeys (goto, fill, click, expect…) that the engine runs in the browser: a failed expectation or a page
+error is a blocker with the step as evidence; a journey whose own selector doesn't exist ("setup") isn't held
+against the change. If the browser can't be installed or launched (512 MB host), the check reports itself
+unavailable and never blocks. `EVOLVE_BROWSER_CHECK=false` turns it off.
+
 **Works for a user (QA agent, `src/agents/qa.ts`)** runs after the code review approves. It reads the *running* app
 (served HTML, loaded scripts with their status, API responses), walks each acceptance criterion as a user journey and
 rejects only with concrete, quoted evidence (`user_acceptance` failure → correction). One `review`-budget request;

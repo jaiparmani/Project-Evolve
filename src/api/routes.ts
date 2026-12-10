@@ -214,6 +214,7 @@ async function runDeliveryIteration(): Promise<CycleResult> {
     const { runDelivery } = await import("../delivery/engine.js");
     const r = await runDelivery("schedule");
     setCycleId(null);
+    void import("../notify/telegram.js").then((t) => t.notifyAfterRun(r.status)).catch(() => undefined);
     const status = r.status === "SUCCEEDED" ? "completed" : r.status === "NO_WORK" ? "no_work" : r.status === "PARTIALLY_SUCCEEDED" ? "partial" : "failed";
     return { cycleId: r.iterationId, status: status as CycleResult["status"], tokensUsed: 0, commitSha: r.commitSha, error: r.status === "SUCCEEDED" ? undefined : `${r.status}${r.error ? `: ${r.error}` : ""}` };
   } finally {
@@ -389,6 +390,8 @@ apiRouter.put("/scheduler", (req, res) => {
  */
 apiRouter.post("/scheduler/tick", async (_req, res) => {
   const run = runIteration("external");
+  // After the slot is decided: nightly evals start themselves when it is time and the budget allows.
+  void run.finally(() => import("../evals/nightly.js").then((m) => m.maybeRunNightlyEvals()).catch(() => undefined)).catch(() => undefined);
   const early = await Promise.race([
     run.then((outcome) => ({ outcome }), (e: Error) => ({ error: e.message })),
     new Promise<null>((r) => setTimeout(() => r(null), 3_000)),
@@ -397,6 +400,60 @@ apiRouter.post("/scheduler/tick", async (_req, res) => {
   if (early && "error" in early) return res.status(500).json({ error: early.error });
   run.catch((e) => log.error({ error: (e as Error).message }, "Externally triggered iteration failed"));
   res.status(202).json({ status: "started", message: "An iteration is running. Follow it in the dashboard or GET /api/scheduler." });
+});
+
+// ---------- Mission Control (src/notify/mission.ts) ----------
+/** What shipped, is it live, cost, blocked, next, agent scores. Public, like the other GETs. */
+apiRouter.get("/mission-control", async (_req, res) => {
+  const { missionControl } = await import("../notify/mission.js");
+  const { telegramConfigured } = await import("../notify/telegram.js");
+  res.json({ ...missionControl(), notifications: { telegram: telegramConfigured() } });
+});
+/** The same as plain text: the daily digest. */
+apiRouter.get("/digest", async (_req, res) => {
+  const { digestText } = await import("../notify/mission.js");
+  res.type("text").send(digestText());
+});
+/** Send the digest to Telegram now (admin), to check the setup. */
+apiRouter.post("/digest/send", async (_req, res) => {
+  const { sendTelegram, telegramConfigured } = await import("../notify/telegram.js");
+  if (!telegramConfigured()) return res.status(400).json({ error: "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on the server first" });
+  const { digestText } = await import("../notify/mission.js");
+  res.json({ sent: await sendTelegram(digestText()) });
+});
+
+// ---------- Evals (src/evals, docs/EVALS.md) ----------
+/** Accuracy per agent and per served model: public, like the other GETs. */
+apiRouter.get("/evals/scorecard", async (req, res) => {
+  const { scorecard } = await import("../evals/runner.js");
+  const { evalSettings, nightlyBlocker } = await import("../evals/nightly.js");
+  res.json({ ...scorecard(Math.min(Math.max(Number(req.query.days) || 30, 1), 365)), settings: evalSettings(), nextRun: nightlyBlocker() ?? "due now" });
+});
+apiRouter.get("/evals/runs", async (_req, res) => {
+  res.json(sqlite.prepare("SELECT * FROM eval_runs ORDER BY started_at DESC LIMIT 30").all());
+});
+apiRouter.get("/evals/runs/:id", async (req, res) => {
+  const run = sqlite.prepare("SELECT * FROM eval_runs WHERE id = ?").get(req.params.id);
+  if (!run) return res.status(404).json({ error: "No such eval run" });
+  res.json({ run, results: sqlite.prepare("SELECT case_id, agent, kind, passed, detail, model, duration_ms, error FROM eval_results WHERE run_id = ? ORDER BY created_at").all(req.params.id) });
+});
+/** Start a run now (admin): {maxCases?, agents?, ids?}. Returns at once; follow GET /evals/runs. */
+apiRouter.post("/evals/run", async (req, res) => {
+  const { runEvals } = await import("../evals/runner.js");
+  const b = (req.body ?? {}) as { maxCases?: number; agents?: string[]; ids?: string[] };
+  const p = runEvals({ trigger: "manual", maxCases: Math.min(Math.max(Number(b.maxCases) || 6, 1), 40), agents: b.agents as never, ids: b.ids });
+  p.catch((e) => log.error({ error: (e as Error).message }, "Manual eval run failed"));
+  res.status(202).json({ status: "started" });
+});
+apiRouter.get("/evals/transcripts", async (req, res) => {
+  const { listTranscripts } = await import("../evals/replay.js");
+  res.json(listTranscripts(Number(req.query.limit) || 30));
+});
+/** Re-run a recorded judgement call, optionally on another free model (admin): {model?}. */
+apiRouter.post("/evals/replay/:callId", async (req, res) => {
+  const { replayCall } = await import("../evals/replay.js");
+  try { res.json(await replayCall(req.params.callId, String((req.body ?? {}).model ?? ""))); }
+  catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
 
 // ---------- Iterations ----------

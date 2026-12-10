@@ -13,3 +13,4 @@ worktrees/
 evolving-app/node_modules/
 server.log
 nohup.out
+.cache/

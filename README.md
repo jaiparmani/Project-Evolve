@@ -113,6 +113,9 @@ Set values in `.env` (see [.env.example](.env.example)). The most important ones
 | `EVOLVE_QA_AGENT` | on | `false` skips the QA agent |
 | `EVOLVE_REVIEW_CONSENSUS` | on | Two different models must both approve; `false` = one reviewer |
 | `EVOLVE_RUNTIME_CHECK` | on | `false` skips the runtime browser gate |
+| `EVOLVE_BROWSER_CHECK` | on | `false` skips the real-browser checks |
+| `EVOLVE_EVALS` | on | `false` stops nightly agent evals |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | empty | Push the digest to Telegram after each run |
 | `EVOLVE_ADMIN_TOKEN` | empty | Required for every API change in production |
 
 Budget limits are enforced before each request; the saved policy (`PUT /api/budget/policy`) overrides env values. The full table (retries, corrections, recovery, timeouts) is in [docs/AUTONOMOUS_DELIVERY.md](docs/AUTONOMOUS_DELIVERY.md#configuration).
@@ -130,6 +133,12 @@ Budget limits are enforced before each request; the saved policy (`PUT /api/budg
 **DB persistence.** Render's disk is ephemeral, so the SQLite DB is backed up to GitHub as the gzip file `data/evolve.db.gz` and restored on boot ([src/db/persist.ts](src/db/persist.ts)). It needs `GITHUB_TOKEN`. Uploads are coalesced, skipped when the DB is unchanged, and limited by `EVOLVE_BACKUP_MIN_INTERVAL_MINUTES` (default 15) because Render bills outbound bandwidth. Changes made through the API also schedule a backup.
 
 **Admin token.** Every API request other than GET, HEAD and OPTIONS needs `EVOLVE_ADMIN_TOKEN`, sent as `Authorization: Bearer <token>` or `X-Admin-Token`. In production with no token set, changes are refused with 403. Outside production they are allowed. Extra CORS origins go in `EVOLVE_CORS_ORIGINS`.
+
+## Mission Control, digest and evals
+
+- **Mission Control** (first dashboard tab, `GET /api/mission-control`): what shipped, whether it's live, today's LLM calls and cost ($0), what's building, next and blocked, and agent quality from evals.
+- **Digest**: `GET /api/digest` (text). Pushed to Telegram after each run when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set; `POST /telegram/brief` (Bearer admin token) returns `{text}` for telegram-router's combined morning brief; `POST /api/digest/send` sends it now.
+- **Evals**: golden cases for every judgement agent, run nightly within the free budget; scorecard at `GET /api/evals/scorecard`. See [docs/EVALS.md](docs/EVALS.md).
 
 ## Dashboard and API
 

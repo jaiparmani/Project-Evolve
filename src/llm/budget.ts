@@ -1,3 +1,4 @@
+import { gzipSync, gunzipSync } from "zlib";
 /**
  * LLM Budget Manager: the only path from Project Evolve to the LLM gateway.
  *
@@ -157,7 +158,12 @@ export function setPolicy(patch: Partial<BudgetPolicy>): BudgetPolicy {
 
 // ---------- Iteration context ----------
 
-interface IterationContext { iterationId: string; signal?: AbortSignal }
+interface IterationContext {
+  iterationId: string;
+  signal?: AbortSignal;
+  /** Prefix for the ledger's agent name, e.g. "eval:" so eval calls never use a delivery agent's caps. */
+  agentPrefix?: string;
+}
 const iterationStore = new AsyncLocalStorage<IterationContext>();
 
 /** Run fn with every LLM call inside it attributed to (and limited by) this iteration. */
@@ -391,6 +397,28 @@ function preflight(agent: string, messages: LLMMessage[], model: string, attempt
   }
 }
 
+// ---------- Transcripts (for replay) ----------
+
+/** Judgement calls are recorded so any of them can be re-run on another model (src/evals/replay.ts). */
+const TRANSCRIBED = /(^|:)(review|analyse|plan|strategize)$/;
+const MAX_TRANSCRIPTS = 150;
+
+function recordTranscript(callId: string, agent: string, model: string, messages: LLMMessage[], reply: string) {
+  if (!TRANSCRIBED.test(agent) || process.env.EVOLVE_TRANSCRIPTS === "false") return;
+  try {
+    const payload = gzipSync(Buffer.from(JSON.stringify({ messages, reply: reply.slice(0, 40_000) }))).toString("base64");
+    sqlite.prepare("INSERT OR REPLACE INTO llm_transcripts (call_id, agent, model, payload, created_at) VALUES (?, ?, ?, ?, ?)").run(callId, agent, model, payload, new Date().toISOString());
+    sqlite.prepare("DELETE FROM llm_transcripts WHERE call_id NOT IN (SELECT call_id FROM llm_transcripts ORDER BY created_at DESC LIMIT ?)").run(MAX_TRANSCRIPTS);
+  } catch (e) { log.warn({ error: (e as Error).message }, "Could not record transcript"); }
+}
+
+export function readTranscript(callId: string): { agent: string; model: string | null; messages: LLMMessage[]; reply: string } | null {
+  const row = sqlite.prepare("SELECT agent, model, payload FROM llm_transcripts WHERE call_id = ?").get(callId) as { agent: string; model: string | null; payload: string } | undefined;
+  if (!row) return null;
+  const d = JSON.parse(gunzipSync(Buffer.from(row.payload, "base64")).toString()) as { messages: LLMMessage[]; reply: string };
+  return { agent: row.agent, model: row.model, ...d };
+}
+
 // ---------- The call ----------
 
 let client: LLMClient | null = null;
@@ -461,6 +489,7 @@ export async function budgetedCall<T = Record<string, unknown>>(
   messages: LLMMessage[],
   opts: BudgetedCallOptions = {},
 ): Promise<BudgetedResult<T>> {
+  agent = (iterationStore.getStore()?.agentPrefix ?? "") + agent;
   const chain = [opts.model ?? "", ...(opts.fallbackModels ?? [])].filter((m, i, a) => a.indexOf(m) === i);
   const promptHash = createHash("sha256").update(agent + "\n" + chain[0] + "\n" + JSON.stringify(messages)).digest("hex").slice(0, 32);
   const maxAttempts = Math.min(3, Math.max(getPolicy().maxAttemptsPerCall, chain.length));
@@ -530,6 +559,7 @@ export async function budgetedCall<T = Record<string, unknown>>(
       sqlite.prepare("UPDATE llm_calls SET error = ? WHERE id = ?").run(`discarded: model too small (${res.model})`, rowId);
       continue;
     }
+    recordTranscript(rowId, agent, res.model, msgs, res.content);
     if (!opts.jsonMode) return { content: res.content, data: res.content as unknown as T, meta };
     try {
       return { content: res.content, data: extractJson(res.content, opts.expectKey) as T, meta };
