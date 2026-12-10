@@ -17,6 +17,10 @@ document.addEventListener('DOMContentLoaded', () => {
     renderList(habits);
   }
 
+  function formatDayCount(n) {
+    return `${n}d`;
+  }
+
   function renderList(habits) {
     list.innerHTML = '';
     habits.forEach(h => {
@@ -33,6 +37,19 @@ document.addEventListener('DOMContentLoaded', () => {
       const nameSpan = document.createElement('span');
       nameSpan.textContent = h.name;
       li.appendChild(nameSpan);
+
+      // Streak badges
+      const currentBadge = document.createElement('span');
+      currentBadge.className = 'streak-badge';
+      currentBadge.textContent = `Current: ${formatDayCount(h.currentStreak)}`;
+      currentBadge.setAttribute('aria-label', `Current streak: ${h.currentStreak} day${h.currentStreak === 1 ? '' : 's'}`);
+      li.appendChild(currentBadge);
+
+      const bestBadge = document.createElement('span');
+      bestBadge.className = 'streak-badge';
+      bestBadge.textContent = `Best: ${formatDayCount(h.bestStreak)}`;
+      bestBadge.setAttribute('aria-label', `Best streak: ${h.bestStreak} day${h.bestStreak === 1 ? '' : 's'}`);
+      li.appendChild(bestBadge);
 
       const toggleBtn = document.createElement('button');
       const completed = h.completions.includes(today);
