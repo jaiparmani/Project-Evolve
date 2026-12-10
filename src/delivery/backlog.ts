@@ -285,6 +285,22 @@ export function unblockFeature(id: string) {
   setFeatureStatus(id, getMilestones(id).length ? "planned" : "proposed");
 }
 
+/**
+ * One-time repair: features blocked before the browser-level runtime gate and QA
+ * agent existed (Dec 10 2026) were judged by a pipeline that missed real breakage
+ * and couldn't tell a test-expectation mismatch from a broken feature. Unblock
+ * them once so they are retried under the new checks. Returns the titles unblocked.
+ */
+export const UNBLOCK_FLAG = "unblocked_after_browser_gate_v1";
+export function unblockAfterBrowserGate(cutoff = "2026-12-10T12:00:00Z"): string[] {
+  if (sqlite.prepare("SELECT 1 FROM system_config WHERE key = ?").get(UNBLOCK_FLAG)) return [];
+  const rows = sqlite.prepare("SELECT id, title FROM features WHERE status = 'blocked' AND coalesce(updated_at, created_at) < ?").all(cutoff) as Array<{ id: string; title: string }>;
+  for (const r of rows) unblockFeature(r.id);
+  sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .run(UNBLOCK_FLAG, JSON.stringify(rows.map((r) => r.title)), now());
+  return rows.map((r) => r.title);
+}
+
 // ---------- Restructuring the old backlog ----------
 
 interface IdeaLite { id: string; title: string; description: string; category: string; source: string | null; status: string; kind: string | null }

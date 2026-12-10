@@ -121,7 +121,13 @@ async function boot() {
     await reopenUnverifiedShipped();
     await importRoadmap();
     // Fold the idea backlog into features (idempotent; ideas are never deleted).
-    const { restructureBacklog } = await import("../delivery/backlog.js");
+    const { restructureBacklog, unblockAfterBrowserGate } = await import("../delivery/backlog.js");
+    const unblocked = unblockAfterBrowserGate();
+    if (unblocked.length) {
+      log.info({ unblocked }, "Unblocked features blocked before the browser gate; they retry under the new checks");
+      const { scheduleBackup } = await import("../db/persist.js");
+      scheduleBackup(5_000, "after unblocking features");
+    }
     const r = restructureBacklog();
     if (r.featuresCreated || r.ideasLinked) {
       log.info(r, "Backlog restructured into features");
