@@ -1,81 +1,63 @@
-import { readFileSync, writeFileSync, existsSync } from "fs";
-import { resolve, dirname } from "path";
+import fs from "fs";
+import path from "path";
 import { fileURLToPath } from "url";
 
-export interface Habit {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const dataFile = path.resolve(__dirname, "../../data/habits.json");
+
+interface Habit {
   id: string;
   name: string;
   color: string;
-  createdAt: string; // ISO string
-  completions: string[]; // YYYY-MM-DD strings sorted asc
+  completions: string[];
 }
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const DATA_PATH = resolve(__dirname, "../../data/habits.json");
-
-// Ensure the data file exists
-if (!existsSync(DATA_PATH)) {
-  writeFileSync(DATA_PATH, "[]", "utf-8");
-}
-
-function load(): Habit[] {
+function readHabits(): Habit[] {
   try {
-    const raw = readFileSync(DATA_PATH, "utf-8");
-    const arr = JSON.parse(raw) as Habit[];
-    // Normalise completions: unique and sorted
-    arr.forEach(h => {
-      const set = new Set(h.completions);
-      h.completions = Array.from(set).sort();
-    });
-    return arr;
+    const raw = fs.readFileSync(dataFile, "utf-8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-function save(habits: Habit[]): void {
-  writeFileSync(DATA_PATH, JSON.stringify(habits, null, 2), "utf-8");
-}
-
-export function getAll(): Habit[] {
-  return load();
+function writeHabits(habits: Habit[]): void {
+  const dir = path.dirname(dataFile);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(dataFile, JSON.stringify(habits, null, 2));
 }
 
 export function addHabit(name: string, color: string): Habit {
-  const habits = load();
-  const habit: Habit = {
-    id: crypto.randomUUID(),
-    name,
-    color,
-    createdAt: new Date().toISOString(),
-    completions: []
-  };
+  const habits = readHabits();
+  const id = Math.random().toString(36).slice(2);
+  const habit: Habit = { id, name, color, completions: [] };
   habits.push(habit);
-  save(habits);
+  writeHabits(habits);
   return habit;
 }
 
+export function getAll(): Habit[] {
+  return readHabits();
+}
+
 export function deleteHabit(id: string): boolean {
-  const habits = load();
-  const idx = habits.findIndex(h => h.id === id);
-  if (idx === -1) return false;
-  habits.splice(idx, 1);
-  save(habits);
+  const habits = readHabits();
+  const filtered = habits.filter((h) => h.id !== id);
+  if (filtered.length === habits.length) return false;
+  writeHabits(filtered);
   return true;
 }
 
-export function toggleCompletion(id: string, date: string): Habit | null {
-  const habits = load();
-  const habit = habits.find(h => h.id === id);
-  if (!habit) return null;
-  const pos = habit.completions.indexOf(date);
-  if (pos === -1) {
-    habit.completions.push(date);
+export function toggleCompletion(id: string, date: string): Habit | undefined {
+  const habits = readHabits();
+  const habit = habits.find((h) => h.id === id);
+  if (!habit) return undefined;
+  if (habit.completions.includes(date)) {
+    habit.completions = habit.completions.filter((d) => d !== date);
   } else {
-    habit.completions.splice(pos, 1);
+    habit.completions.push(date);
   }
-  habit.completions.sort();
-  save(habits);
+  writeHabits(habits);
   return habit;
 }
