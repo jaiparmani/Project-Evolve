@@ -103,4 +103,48 @@ describe("Habits API", async () => {
     // cleanup
     await fetch(`${base}/api/habits/${id}`, { method: "DELETE" });
   });
+
+  test("streaks reported correctly after toggling yesterday and today", async () => {
+    const uniqueName = `StreakHabit-${Date.now()}`;
+    // create habit
+    let res = await fetch(`${base}/api/habits`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: uniqueName })
+    });
+    assert.equal(res.status, 201);
+    const habit = await res.json();
+    const id = habit.id;
+
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+    // toggle yesterday
+    res = await fetch(`${base}/api/habits/${id}/toggle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: yesterday })
+    });
+    assert.equal(res.status, 200);
+
+    // toggle today
+    res = await fetch(`${base}/api/habits/${id}/toggle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date: today })
+    });
+    assert.equal(res.status, 200);
+
+    // fetch list and verify streaks
+    res = await fetch(`${base}/api/habits`);
+    assert.equal(res.status, 200);
+    const list = await res.json();
+    const found = list.find(h => h.id === id);
+    assert.ok(found, "Habit should be in list");
+    assert.equal(found.currentStreak, 2);
+    assert.equal(found.bestStreak, 2);
+
+    // cleanup
+    await fetch(`${base}/api/habits/${id}`, { method: "DELETE" });
+  });
 });
