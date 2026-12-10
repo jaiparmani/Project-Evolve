@@ -9,7 +9,7 @@ import { backupAfterChanges } from "../db/persist.js";
 import { resolve } from "path";
 import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
-import { childAppProxy, startChildApp } from "../deploy/child-app.js";
+import { childAppProxy, bootChildApp } from "../deploy/child-app.js";
 
 const log = childLogger("server");
 const app = express();
@@ -46,6 +46,9 @@ app.get("/app", (_req, res) => {
   }
 });
 
+// Anything under /app the child and its static files don't have is a 404, never the dashboard.
+app.use("/app", (_req, res) => { res.status(404).type("text").send("Not found"); });
+
 // Dashboard is a static file; read it once and cache it in memory.
 const dashboardPath = [resolve(process.cwd(), "src/web/dashboard.html"), resolve(__dirname, "dashboard.html")].find((p) => existsSync(p));
 let dashboardCache: string | null = null;
@@ -61,7 +64,7 @@ app.listen(config.server.port, () => {
   import("../db/persist.js").then(({ backupOnShutdown }) => backupOnShutdown()).catch(() => {});
   import("../deploy/update-gate.js").then(({ startUpdateGate }) => startUpdateGate()).catch(() => {});
   if (process.env.EVOLVE_CHILD_SERVER !== "false") {
-    void startChildApp(config.app.dir, "boot").then((r) => log.info({ ok: r.ok }, r.log)).catch((e) => log.warn({ error: (e as Error).message }, "Child app did not start"));
+    void bootChildApp(config.app.dir).then((r) => log.info({ ok: r.ok }, r.log)).catch((e) => log.warn({ error: (e as Error).message }, "Child app did not start"));
   }
   log.info("Control Room running at http://localhost:%d", config.server.port);
   void boot().catch((e) => log.error({ error: (e as Error).message }, "Boot sequence failed"));

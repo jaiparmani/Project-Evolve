@@ -125,6 +125,8 @@ Budget limits are enforced before each request; the saved policy (`PUT /api/budg
 
 **Scheduler tick (Cloudflare Worker).** The free Render plan sleeps after 15 minutes idle, so a sleeping process can't fire its own timer. [cloudflare/scheduler-tick](cloudflare/scheduler-tick/README.md) is a Worker that calls `POST /api/scheduler/tick` hourly at :05 UTC. It is idempotent per slot and skips safely when the scheduler is off or the budget is spent. Setup: set `EVOLVE_URL` in its `wrangler.toml`, `npx wrangler secret put EVOLVE_ADMIN_TOKEN`, `npx wrangler deploy`. A scheduler tick does not trigger a DB backup commit.
 
+**App availability.** The child app is built in Render's build step and again in the background after boot; it serves its last build immediately, builds before swapping on a deploy (about 1 s of downtime, requests wait), and answers 503 rather than wrong content while starting. On Render, boot syncs `evolving-app/` from `origin/main` so deliveries survive the instance sleeping (`EVOLVE_SYNC_APP_ON_BOOT`).
+
 **DB persistence.** Render's disk is ephemeral, so the SQLite DB is backed up to GitHub as the gzip file `data/evolve.db.gz` and restored on boot ([src/db/persist.ts](src/db/persist.ts)). It needs `GITHUB_TOKEN`. Uploads are coalesced, skipped when the DB is unchanged, and limited by `EVOLVE_BACKUP_MIN_INTERVAL_MINUTES` (default 15) because Render bills outbound bandwidth. Changes made through the API also schedule a backup.
 
 **Admin token.** Every API request other than GET, HEAD and OPTIONS needs `EVOLVE_ADMIN_TOKEN`, sent as `Authorization: Bearer <token>` or `X-Admin-Token`. In production with no token set, changes are refused with 403. Outside production they are allowed. Extra CORS origins go in `EVOLVE_CORS_ORIGINS`.

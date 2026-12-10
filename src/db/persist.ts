@@ -83,6 +83,30 @@ export function restoreDb(): void {
   } else {
     log.info("No persisted DB found — starting fresh");
   }
+  syncAppFromRemote();
+}
+
+/**
+ * The evolving app's code, like the DB, lives on an ephemeral disk: a free Render
+ * instance that sleeps and wakes comes back with the code of its last deploy, and
+ * every feature delivered since (pushed to GitHub with [skip render]) vanishes from
+ * the running app — and the next milestone would be built on the stale code. So on
+ * the host, bring evolving-app/ up to origin/main and record it as a local commit
+ * (delivery worktrees branch from HEAD). Only on Render, or when asked for: on a
+ * developer machine it would overwrite local edits.
+ */
+export function syncAppFromRemote(appRel = "evolving-app"): boolean {
+  const enabled = process.env.EVOLVE_SYNC_APP_ON_BOOT === "true" || (process.env.RENDER === "true" && process.env.EVOLVE_SYNC_APP_ON_BOOT !== "false");
+  if (!enabled) return false;
+  const ok = (cmd: string) => { try { execSync(`git ${cmd}`, { cwd: ROOT, timeout: 30000, stdio: "pipe" }); return true; } catch { return false; } };
+  if (!ok("rev-parse --verify origin/main")) { log.warn("origin/main not fetched; app code not synced"); return false; }
+  if (!ok(`checkout origin/main -- ${appRel}`)) { log.warn("Could not check out the app's code from origin/main"); return false; }
+  const changed = gitSync(`status --porcelain -- ${appRel}`);
+  if (!changed) { log.info("App code already matches origin/main"); return false; }
+  gitSync(`add -A -- ${appRel}`);
+  gitSync(`commit -q -m "Sync ${appRel} from origin/main at boot [skip render]" -- ${appRel}`);
+  log.info({ files: changed.split("\n").length }, "Synced the app's code from origin/main (deliveries made since the last deploy)");
+  return true;
 }
 
 async function getRepoInfo(): Promise<{ owner: string; repo: string } | null> {

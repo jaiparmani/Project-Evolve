@@ -97,8 +97,11 @@ reach the control room instead of the child's own server.
 The control room builds the child app (`npm install --include=dev`, `npm run build`) and runs its own server
 (`dist/server.js`) on `DEPLOY_PORT`, with `BASE_PATH=/app/` (`src/deploy/child-app.ts`). `/app/*` is proxied to it,
 including its `/api/*`. Pages get `<base href="/app/">`, so their relative URLs resolve under the mount. The child
-starts at boot, restarts after a crash (at most 5 times in 10 minutes), and `/app` falls back to static files
-while it is down. A delivery merges, pushes, then rebuilds and restarts the running child (`EVOLVE_AUTO_DEPLOY`, on by
+starts at boot from its last build and rebuilds in the background, restarts after a crash (at most 5 times in 10
+minutes), and is built *before* the running version is stopped, so a deploy costs about a second. While it starts or
+swaps, `/app` requests wait (up to 25 s); if it is still down they get a 503 (a self-refreshing "Starting" page, or
+JSON), never another page's HTML. On Render, boot also syncs `evolving-app/` from `origin/main`: a free instance that
+sleeps comes back with the code of its last deploy, and deliveries since then would otherwise vanish. A delivery merges, pushes, then rebuilds and restarts the running child (`EVOLVE_AUTO_DEPLOY`, on by
 default: a delivery that isn't live hasn't reached users; set `false` to gate it). **Delivery → Deploy** (`POST /api/delivery/deploy`) rebuilds and restarts it.
 Set `EVOLVE_CHILD_SERVER=false` to keep the old static-only serving.
 

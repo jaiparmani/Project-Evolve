@@ -91,3 +91,48 @@ test("a crashed child is restarted", async () => {
   assert.equal(C.childAppStatus().running, true, "restarted within the restart delay");
   assert.match(await (await fetch(`${url}/app/`)).text(), /child home/);
 });
+
+test("during a swap (deploy) requests wait and are served, never answered with the wrong thing", async () => {
+  const deploying = C.startChildApp(appDir, "test deploy", { skipBuild: true });
+  const res = await fetch(`${url}/app/`, { headers: { accept: "text/html" } });
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /child home/);
+  assert.ok((await deploying).ok);
+});
+
+test("a failing build keeps the running version serving", async () => {
+  writeFileSync(join(appDir, "package.json"), JSON.stringify({ name: "fake", type: "module", scripts: { build: "node -e \"process.exit(1)\"" } }));
+  try {
+    const r = await C.startChildApp(appDir, "broken build");
+    assert.equal(r.ok, false);
+    assert.match(r.log, /previous version keeps serving/);
+    assert.equal(C.childAppStatus().running, true);
+    assert.match(await (await fetch(`${url}/app/`)).text(), /child home/);
+  } finally {
+    writeFileSync(join(appDir, "package.json"), JSON.stringify({ name: "fake", type: "module" }));
+  }
+});
+
+test("once the child has been started, a stopped child answers 503 (HTML page or JSON), not static files", async () => {
+  await C.stopChildApp();
+  const page = await fetch(`${url}/app/tools/x/`, { headers: { accept: "text/html" } });
+  assert.equal(page.status, 503);
+  assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await page.text(), /Starting the app/);
+  const script = await fetch(`${url}/app/tools/x.js`, { headers: { accept: "*/*" } });
+  assert.equal(script.status, 503);
+  assert.match(script.headers.get("content-type") ?? "", /json/);
+  assert.equal(script.headers.get("retry-after"), "5");
+});
+
+test("boot serves the last build at once, then rebuilds and swaps", async () => {
+  const { mkdirSync } = await import("fs");
+  mkdirSync(join(appDir, "node_modules"), { recursive: true });
+  const r = await C.bootChildApp(appDir);
+  assert.ok(r.ok, r.log);
+  assert.match(r.log, /server\.js/);
+  assert.match(await (await fetch(`${url}/app/`)).text(), /child home/);
+  const until = Date.now() + 20_000; // let the background rebuild-and-swap finish
+  while (Date.now() < until) { await new Promise((res) => setTimeout(res, 300)); if (C.childAppStatus().running) break; }
+  assert.equal(C.childAppStatus().running, true);
+});

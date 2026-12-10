@@ -5,7 +5,9 @@
  *
  * - Started at boot and by a deploy (build first: npm install + npm run build).
  * - Restarted if it exits unexpectedly; after too many crashes it stays down
- *   and /app falls back to static files.
+ *   and /app answers 503 (never another page's HTML).
+ * - Builds happen while the current version keeps serving; the swap takes
+ *   about a second and requests wait through it.
  * - The child gets BASE_PATH=/app/ so its pages carry <base href="/app/"> and
  *   their relative URLs (api/..., todos/...) resolve under the mount point.
  * - It runs with the same secret-free environment as every other child process.
@@ -36,6 +38,8 @@ let startedAt: string | null = null;
 let lastError: string | null = null;
 let lastAppDir: string | null = null;
 let restartTimer: ReturnType<typeof setTimeout> | null = null;
+/** startChildApp was called at least once: /app belongs to the child server, never to static files. */
+let attempted = false;
 
 export interface ChildAppResult { ok: boolean; url?: string; log: string }
 
@@ -103,7 +107,7 @@ function launch(appDir: string, entry: string): void {
     const now = Date.now();
     crashes = crashes.filter((t) => now - t < RESTART_WINDOW_MS).concat(now);
     if (crashes.length > MAX_RESTARTS) {
-      log.error({ crashes: crashes.length }, "Child app keeps crashing; leaving it stopped (/app serves static files)");
+      log.error({ crashes: crashes.length }, "Child app keeps crashing; leaving it stopped (/app answers 503)");
       return;
     }
     log.warn({ code, signal }, "Child app exited; restarting in 5s");
@@ -117,37 +121,77 @@ function launch(appDir: string, entry: string): void {
  * while one is in progress waits for it and then runs, so the newest code wins.
  */
 export function startChildApp(appDir: string, reason: string, opts: { skipBuild?: boolean } = {}): Promise<ChildAppResult> {
+  attempted = true;
   const run = async (): Promise<ChildAppResult> => {
     lastAppDir = appDir;
     if (!existsSync(resolve(appDir, "package.json"))) return { ok: false, log: "No package.json in the app directory" };
     log.info({ reason }, "Starting child app");
-    await stopProcess();
-    try {
-      if (!opts.skipBuild) await build(appDir);
-    } catch (e) {
-      lastError = `build failed: ${(e as Error).message.slice(0, 500)}`;
-      log.error({ error: lastError }, "Child app build failed");
-      // An earlier build may still be runnable; try it rather than leaving /app without a backend.
-      if (!entryFor(appDir)) return { ok: false, log: lastError };
+    // Build FIRST, while the running app keeps serving: stopping it before a 1–2 minute
+    // npm install + tsc left /app without a backend after every deploy and every boot.
+    let buildFailed = false;
+    if (!opts.skipBuild) {
+      try { await build(appDir); } catch (e) {
+        buildFailed = true;
+        lastError = `build failed: ${(e as Error).message.slice(0, 500)}`;
+        log.error({ error: lastError }, "Child app build failed");
+        // Keep the version that is serving; a broken build must not take /app down.
+        if (proc && ready) return { ok: false, log: `${lastError}; the previous version keeps serving ${MOUNT}/` };
+        if (!entryFor(appDir)) return { ok: false, log: lastError };
+      }
     }
     const entry = entryFor(appDir);
     if (!entry) { lastError = "no server entry (dist/server.js or server.js)"; return { ok: false, log: lastError }; }
+    await stopProcess(); // the swap: about a second without a backend, and requests wait through it
     launch(appDir, entry);
     if (await healthy(30_000)) {
       ready = true;
       startedAt = new Date().toISOString();
-      if (!opts.skipBuild) crashes = [];
+      if (!opts.skipBuild && !buildFailed) crashes = [];
       log.info({ entry, port: port() }, "Child app is serving /app");
       return { ok: true, url: `${MOUNT}/`, log: `Child app running (${entry}) and serving ${MOUNT}/` };
     }
     lastError = "did not pass its health check within 30s";
     await stopProcess();
-    return { ok: false, log: `Child app ${lastError}; ${MOUNT} serves static files` };
+    return { ok: false, log: `Child app ${lastError}` };
   };
   const next = (starting ?? Promise.resolve(null)).catch(() => null).then(run);
   starting = next;
   void next.finally(() => { if (starting === next) starting = null; });
   return next;
+}
+
+/**
+ * Boot: serve the last good build at once (it is usually there: built in the
+ * host's build step or by the previous process), then rebuild in the background
+ * from the current source and swap. Without a build, build first.
+ */
+export async function bootChildApp(appDir: string): Promise<ChildAppResult> {
+  if (entryFor(appDir) && existsSync(resolve(appDir, "node_modules"))) {
+    const fast = await startChildApp(appDir, "boot (last build)", { skipBuild: true });
+    void startChildApp(appDir, "boot (rebuild from current source)").then((r) => log.info({ ok: r.ok }, r.log));
+    if (fast.ok) return fast;
+  }
+  return startChildApp(appDir, "boot");
+}
+
+/** Wait until the child is serving, while a start or restart is under way. */
+async function waitForReady(ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (!ready && Date.now() < until && (starting || restartTimer || proc)) await new Promise((r) => setTimeout(r, 200));
+  return ready;
+}
+
+const STARTING_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="5"><title>Starting…</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:system-ui,sans-serif;background:#111;color:#ddd}p{opacity:.8}</style></head>
+<body><main><h1>Starting the app…</h1><p>This page refreshes by itself in a few seconds.</p></main></body></html>`;
+
+/** The child isn't serving: say so with the right status and type, never with another page's HTML. */
+function sendUnavailable(req: Request, res: Response): void {
+  res.setHeader("Retry-After", "5");
+  res.setHeader("Cache-Control", "no-store");
+  const wantsHtml = /text\/html/.test(String(req.headers.accept ?? "")) && !/\.[a-z0-9]{1,5}$/i.test(req.path) && !req.path.startsWith("/api/");
+  if (wantsHtml) { res.status(503).type("html").send(STARTING_PAGE); return; }
+  res.status(503).json({ error: "The app is starting; try again in a few seconds" });
 }
 
 export async function stopChildApp(): Promise<void> { await stopProcess(); }
@@ -167,7 +211,14 @@ export function childAppProxy(req: Request, res: Response, next: NextFunction): 
     res.redirect(301, `${MOUNT}/${req.originalUrl.slice(MOUNT.length)}`);
     return;
   }
-  if (!ready) return next();
+  if (!ready) {
+    // Never started (EVOLVE_CHILD_SERVER=false, or tests): the static files are the app.
+    if (!attempted) return next();
+    // Starting, swapping or restarting: hold the request briefly rather than answer
+    // with the wrong thing (unbuilt files, or the dashboard's HTML for a script).
+    void waitForReady(25_000).then((ok) => (ok ? childAppProxy(req, res, next) : sendUnavailable(req, res)));
+    return;
+  }
   const headers = { ...req.headers, host: `127.0.0.1:${port()}`, "x-forwarded-prefix": MOUNT, "x-forwarded-host": req.headers.host ?? "" };
   const upstream = http.request({ host: "127.0.0.1", port: port(), method: req.method, path: req.url || "/", headers }, (up) => {
     res.writeHead(up.statusCode ?? 502, up.headers);

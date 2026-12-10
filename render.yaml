@@ -3,7 +3,9 @@ services:
     name: project-evolve
     runtime: node
     plan: free
-    buildCommand: npm install && npx tsx src/db/migrate.ts
+    # migrate restores the DB and syncs evolving-app from GitHub; then build the app so it
+    # serves the moment the service starts (it rebuilds in the background after boot).
+    buildCommand: npm install && npx tsx src/db/migrate.ts && cd evolving-app && npm install --include=dev --no-audit --no-fund && npm run build
     startCommand: npx tsx src/web/server.ts
     envVars:
       - key: NODE_ENV
