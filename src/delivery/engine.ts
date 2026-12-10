@@ -22,7 +22,7 @@ import { getOperatingMode } from "../core/modes.js";
 import { runInIteration, remainingCalls, iterationUsage } from "../llm/budget.js";
 import { planFeature } from "../agents/architect.js";
 import { build } from "../agents/builder.js";
-import { runChecks, reviewDelivery, type Checks } from "../agents/critic.js";
+import { runChecks, reviewDelivery, reviewDeliveryConsensus, type Checks } from "../agents/critic.js";
 import {
   selectFeature, restructureBacklog, getFeature, getMilestones, saveMilestones, nextMilestone, nextAttempt, updateMilestone,
   completeMilestone, blockMilestone, updateFeatureScores, setFeatureStatus, parseJson, MAX_MILESTONE_ATTEMPTS, reduceMilestone, getMilestone,
@@ -118,7 +118,8 @@ export function defaultDeps(): DeliveryDeps {
     planFeature,
     implement: build,
     runChecks,
-    review: reviewDelivery,
+    // Two different models must both approve (free models err differently); off: single reviewer.
+    review: process.env.EVOLVE_REVIEW_CONSENSUS === "false" ? reviewDelivery : (input) => reviewDeliveryConsensus(input),
     qa: process.env.EVOLVE_QA_AGENT === "false" ? null : acceptanceTest,
     recover: recoverMilestone,
     probeRuntime: process.env.EVOLVE_RUNTIME_CHECK === "false" ? null : probeRuntime,
@@ -533,6 +534,8 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
           }
         }
         report = addReview(report, review, acceptance);
+        const reviewers = (review as { reviewers?: string[] }).reviewers;
+        if (reviewers?.length) { const rc = report.checks.find((c) => c.id === "reviewed"); if (rc) rc.detail = `${rc.detail} (reviewers: ${reviewers.join(", ")})`.slice(0, 1600); }
         const reviewed = report.checks.find((c) => c.id === "reviewed")!.passed;
         if (reviewed) transition(ctx.id, "ACCEPTANCE_CHECK", { criteria: report.criteria });
         failure = report.failure;

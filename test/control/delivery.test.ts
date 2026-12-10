@@ -12,7 +12,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { setupEnv, FakeGateway, okReply, errorReply } from "./helpers.ts";
 
-setupEnv({ EVOLVE_BREAKER_FAILURES: "3", EVOLVE_MAX_REQUESTS_PER_CYCLE: "10", EVOLVE_MIN_SOURCE_LINES: "10" });
+setupEnv({ EVOLVE_REVIEW_CONSENSUS: "false", EVOLVE_BREAKER_FAILURES: "3", EVOLVE_MAX_REQUESTS_PER_CYCLE: "10", EVOLVE_MIN_SOURCE_LINES: "10" });
 const gw = new FakeGateway();
 
 let E: typeof import("../../src/delivery/engine.ts");

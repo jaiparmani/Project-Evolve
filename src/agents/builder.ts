@@ -5,6 +5,7 @@ import { childLogger } from "../core/logger.js";
 import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync } from "fs";
 import { resolve, dirname } from "path";
 import { resolveInside } from "../core/paths.js";
+import { sqlite } from "../db/index.js";
 
 const log = childLogger("builder");
 
@@ -14,6 +15,29 @@ interface FileChange {
   content?: string;
   /** For "patch": exact-text replacements, so a large file needn't be rewritten whole. */
   edits?: Array<{ find: string; replace: string }>;
+}
+
+/** Hard-won standing rules; more can be appended at runtime via system_config key `engineer_lessons`. */
+export const BASE_LESSONS = [
+  "Express 5 treats a route's trailing slash as optional: a route like /tools/:tool/ also matches /tools/app.js. Page routes must call next() for anything that isn't a page, so static files still load.",
+  "Every client script/stylesheet goes under public/ and is referenced with a relative URL; a new page must be linked from the shared navigation in src/views/layout.html.",
+  "Status codes in tests must match the route (e.g. a POST that creates returns 201): assert what the route actually returns and keep route and tests consistent.",
+  "Element ids a script looks up (getElementById, querySelector(\"#x\")) must exist in that page's HTML.",
+];
+const MAX_EXTRA_LESSONS = 20;
+
+/** Extra lessons from system_config `engineer_lessons` (JSON array of strings, at most 20 shown). */
+export function extraLessons(): string[] {
+  try {
+    const raw = (sqlite.prepare("SELECT value FROM system_config WHERE key = 'engineer_lessons'").get() as { value: string } | undefined)?.value;
+    const arr = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((x): x is string => typeof x === "string").map((x) => x.trim().replace(/\s+/g, " ").slice(0, 400)).filter(Boolean).slice(0, MAX_EXTRA_LESSONS);
+  } catch { return []; }
+}
+
+export function lessonRules(): string {
+  return [...BASE_LESSONS, ...extraLessons()].map((l) => `- ${l}`).join("\n");
 }
 
 /** Files above this size should be patched, not rewritten: free models truncate long outputs. */
@@ -173,7 +197,8 @@ ${implementationPlan.requireTests
     ? "- You MUST add test files with real test cases for the new behaviour; they must pass under the app's test script. Never weaken or delete existing assertions."
     : "- Do NOT create test files unless the plan specifically asks for tests."}
 - Every file under "Files to create" MUST appear in "changes" with full content. Skipping one means the goal is not met.
-- In production the app's own server runs behind the path prefix /app/. The server inserts the <base href> tag into every page it sends (from BASE_PATH): never write a <base> tag yourself, in templates, layouts or pages. So in HTML and client-side JavaScript use RELATIVE URLs with no leading slash: fetch("api/kanban"), <script src="todos/app.js">, <a href="todos/">. Never "/api/...", "/todos" or other absolute paths: they would reach a different server. Serve new HTML pages through the server's existing page helpers (e.g. sendPage(), or the layout renderer; they add the <base>), and link every new page from index.html (or the shared navigation) so users can reach it.`;
+- In production the app's own server runs behind the path prefix /app/. The server inserts the <base href> tag into every page it sends (from BASE_PATH): never write a <base> tag yourself, in templates, layouts or pages. So in HTML and client-side JavaScript use RELATIVE URLs with no leading slash: fetch("api/kanban"), <script src="todos/app.js">, <a href="todos/">. Never "/api/...", "/todos" or other absolute paths: they would reach a different server. Serve new HTML pages through the server's existing page helpers (e.g. sendPage(), or the layout renderer; they add the <base>), and link every new page from index.html (or the shared navigation) so users can reach it.
+${lessonRules()}`;
 
   let changes: FileChange[] = [];
   try {

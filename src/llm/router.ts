@@ -107,6 +107,19 @@ export const DEFAULT_GATEWAY_TASK_MODELS: Partial<Record<TaskType, string>> = {
   // The recovery agent diagnoses code from evidence; a random free model (it got
   // a 1.7B one in production) returns prose or broken JSON instead.
   analyse: "nvidia/nemotron-3.5-super-vl:free",
+  // Review left to the free pool was sometimes answered by a 1.7B model (Dec 2026):
+  // the approval gate must not be a coin toss. Only OpenRouter keys honour this;
+  // the gateway's other providers use their own (large) default models.
+  review: "nvidia/nemotron-3.5-super-vl:free",
+};
+
+/**
+ * Smallest model (billions of parameters) whose reply counts, per task. Smaller
+ * replies are discarded and retried (see budget.ts minParamsB). Routine tasks
+ * (classify, summarize) take anything.
+ */
+export const MIN_PARAMS_B: Partial<Record<TaskType, number>> = {
+  plan: 20, implement: 20, review: 20, analyse: 20, strategize: 20,
 };
 
 /**
@@ -119,7 +132,7 @@ export const GATEWAY_FALLBACK_MODELS: Partial<Record<TaskType, string[]>> = {
   implement: ["nvidia/nemotron-3-ultra-550b-a55b:free", ""],
   analyse: ["nvidia/nemotron-3-ultra-550b-a55b:free", "baidu/ernie-5.5-flash-preview:free"],
   plan: [""],
-  review: [""],
+  review: ["nvidia/nemotron-3-ultra-550b-a55b:free", ""],
 };
 const TASK_MODELS_KEY = "llm_task_models";
 const TASKS: TaskType[] = ["observe", "strategize", "plan", "implement", "review", "classify", "summarize", "analyse"];
@@ -176,10 +189,10 @@ async function modelForTask(task: TaskType): Promise<string> {
 export async function chatForTask<T = Record<string, unknown>>(
   task: TaskType,
   messages: LLMMessage[],
-  opts: { maxTokens?: number; jsonMode?: boolean; timeoutMs?: number } = {}
+  opts: { maxTokens?: number; jsonMode?: boolean; timeoutMs?: number; minParamsB?: number } = {}
 ): Promise<BudgetedResult<T>> {
   const model = await modelForTask(task);
   const viaGateway = config.llm.provider === "gateway" && !!config.llm.gateway.token;
   const fallbackModels = viaGateway ? (GATEWAY_FALLBACK_MODELS[task] ?? []).filter((m) => m !== model) : [];
-  return budgetedCall<T>(task, messages, { model, fallbackModels, maxTokens: opts.maxTokens, timeoutMs: opts.timeoutMs, jsonMode: opts.jsonMode });
+  return budgetedCall<T>(task, messages, { model, fallbackModels, maxTokens: opts.maxTokens, timeoutMs: opts.timeoutMs, jsonMode: opts.jsonMode, minParamsB: opts.minParamsB ?? MIN_PARAMS_B[task] });
 }

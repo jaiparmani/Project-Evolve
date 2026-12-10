@@ -228,6 +228,7 @@ export interface FeaturePlan {
   }>;
 }
 
+export const MAX_MILESTONES = 6;
 const strList = (v: unknown, max = 12): string[] => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, max) : [];
 
 /**
@@ -239,7 +240,7 @@ export async function planFeature(
   feature: { title: string; description: string; acceptance?: string[] },
   ctx: { files: Array<{ path: string; size: number }>; scripts: Record<string, string>; dependencies: string[]; testConvention: string; outline: string },
 ): Promise<FeaturePlan> {
-  const prompt = `Plan the delivery of one product feature as 2-5 milestones. Each milestone is a working vertical slice that ONE engineer can implement, test and ship in about an hour: real code in existing files or new files, plus automated tests.
+  const prompt = `Plan the delivery of one product feature as 2-6 SMALL milestones. Each one changes at most ~150 lines of source across at most ~4 files, is independently shippable and testable, and has 2-4 acceptance criteria (free models time out on big changes). Split anything larger into more milestones.
 
 FEATURE: ${feature.title}
 ${feature.description.slice(0, 1500)}
@@ -265,7 +266,7 @@ Return JSON:
       "description": "what the user can do after this milestone and how it is built (persistence, API, UI)",
       "layers": ["backend", "frontend", "integration", "testing"],
       "subtasks": ["concrete technical tasks"],
-      "acceptance": ["observable, testable criteria (3-6)"],
+      "acceptance": ["observable, testable criteria (2-4)"],
       "testPlan": ["test cases to add in test/*.test.mjs"],
       "files": { "create": ["paths relative to the app root"], "modify": ["existing paths"] }
     }
@@ -273,6 +274,7 @@ Return JSON:
 }
 
 Rules:
+- Keep each milestone's files list to 4 or fewer. Prefer more, smaller milestones over fewer, bigger ones.
 - Order milestones so each builds on the previous one; the first one delivers the core capability end to end (data + API + UI) in a minimal form.
 - Every milestone includes tests. No milestone is only documentation, styling, configuration or planning.
 - Use only the existing stack and dependencies. Paths must be inside the app.
@@ -282,14 +284,14 @@ Rules:
     { role: "user", content: prompt },
   ], { jsonMode: true, maxTokens: 12000, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
   const d = (r as { data: Record<string, unknown> }).data;
-  const milestones = (Array.isArray(d.milestones) ? d.milestones as Array<Record<string, unknown>> : []).slice(0, 6).map((m) => {
+  const milestones = (Array.isArray(d.milestones) ? d.milestones as Array<Record<string, unknown>> : []).slice(0, MAX_MILESTONES).map((m) => {
     const files = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;
     return {
       title: String(m.title ?? "").slice(0, 200),
       description: String(m.description ?? ""),
       layers: strList(m.layers, 6),
       subtasks: strList(m.subtasks),
-      acceptance: strList(m.acceptance, 8),
+      acceptance: strList(m.acceptance, 4),
       testPlan: strList(m.testPlan, 10),
       files: { create: strList(files.create, 15), modify: strList(files.modify, 15) },
     };

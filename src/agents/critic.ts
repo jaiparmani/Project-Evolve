@@ -1,6 +1,6 @@
-import { chatForTask } from "../llm/router.js";
+import { MIN_PARAMS_B, chatForTask } from "../llm/router.js";
 import { config } from "../core/config.js";
-import { rethrowIfLLMStop } from "../llm/budget.js";
+import { rethrowIfLLMStop, tooSmall } from "../llm/budget.js";
 import { childLogger } from "../core/logger.js";
 import { childEnv } from "../core/child-env.js";
 import { exec } from "child_process";
@@ -334,7 +334,7 @@ export async function reviewDelivery(input: {
   acceptance: string[];
   patch: string;
   gates: string[];
-}): Promise<{ approved: boolean; superficial: boolean; feedback: string; criteria: Array<{ criterion: string; passed: boolean; evidence: string }> }> {
+}): Promise<ReviewVerdict> {
   const patch = input.patch.length > 16_000 ? input.patch.slice(0, 16_000) + "\n… (diff truncated)" : input.patch;
   const prompt = `You review an autonomous engineer's change before it is merged.
 
@@ -375,9 +375,78 @@ Rules:
     const criteria = Array.isArray(d.criteria) ? (d.criteria as Array<Record<string, unknown>>).map((c) => ({
       criterion: String(c.criterion ?? ""), passed: c.passed === true, evidence: String(c.evidence ?? "").slice(0, 400),
     })) : [];
-    return { approved: d.approved === true, superficial: d.superficial === true, feedback: String(d.feedback ?? "").slice(0, 2000), criteria };
+    return { approved: d.approved === true, superficial: d.superficial === true, feedback: String(d.feedback ?? "").slice(0, 2000), criteria, model: r.meta?.model };
   } catch (e) {
     rethrowIfLLMStop(e);
     return { approved: false, superficial: false, feedback: "The reviewer's response could not be read, so the change was not approved.", criteria: [] };
   }
+}
+
+export interface ReviewVerdict {
+  approved: boolean;
+  superficial: boolean;
+  feedback: string;
+  criteria: Array<{ criterion: string; passed: boolean; evidence: string }>;
+  /** The model that actually answered (the gateway rotates across providers). */
+  model?: string;
+  /** Models whose reviews make up this verdict. */
+  reviewers?: string[];
+}
+
+/**
+ * Two independent reviews from different models must both approve. Free models
+ * are individually unreliable, but they make different mistakes: two that agree
+ * are far more trustworthy than one. The gateway rotates keys and providers per
+ * request, so a second call usually lands on a different model; if it returns
+ * the same model, or one too small to judge, one more review is asked for.
+ *
+ * Cost: a rejection costs one call (the first review decides it); an approval
+ * costs two, at most three. Criteria pass only when every counted reviewer
+ * passes them; the rejecting reviewer's feedback goes to the engineer.
+ */
+export async function reviewDeliveryConsensus(
+  input: Parameters<typeof reviewDelivery>[0],
+  review: typeof reviewDelivery = reviewDelivery,
+  opts: { required?: number; maxCalls?: number } = {},
+): Promise<ReviewVerdict> {
+  const required = opts.required ?? 2;
+  const maxCalls = opts.maxCalls ?? 3;
+  const counted: ReviewVerdict[] = [];
+  const seen = new Set<string>();
+  for (let call = 0; call < maxCalls && counted.length < required; call++) {
+    const v = await review(input);
+    const key = (v.model ?? "").toLowerCase();
+    const weak = !!v.model && tooSmall(v.model, MIN_PARAMS_B.review);
+    // A rejection with evidence stands on its own (unless the reviewer is too small to judge).
+    if (!v.approved && !weak) return { ...v, reviewers: [...counted.map((c) => c.model ?? "?"), v.model ?? "?"], feedback: counted.length ? `A second reviewer (${v.model ?? "unknown model"}) rejected what the first approved: ${v.feedback}`.slice(0, 2000) : v.feedback };
+    if (weak || (key && seen.has(key))) continue; // doesn't count as an independent opinion
+    if (key) seen.add(key);
+    counted.push(v);
+  }
+  if (!counted.length) return { approved: false, superficial: false, feedback: "No reviewer large enough to judge the change answered; not approved.", criteria: [], reviewers: [] };
+  const merged = mergeCriteria(counted);
+  // With only one independent approval (the pool kept returning the same model), accept it:
+  // a free pool sometimes has one model, and blocking delivery on that would stall every run.
+  return {
+    approved: counted.every((c) => c.approved),
+    superficial: counted.some((c) => c.superficial),
+    feedback: counted.map((c) => `[${c.model ?? "reviewer"}] ${c.feedback}`).join("\n").slice(0, 2000),
+    criteria: merged,
+    model: counted[0].model,
+    reviewers: counted.map((c) => c.model ?? "?"),
+  };
+}
+
+/** A criterion passes only if every reviewer that assessed it passed it. */
+function mergeCriteria(verdicts: ReviewVerdict[]): ReviewVerdict["criteria"] {
+  const byKey = new Map<string, ReviewVerdict["criteria"][number]>();
+  for (const v of verdicts) {
+    for (const c of v.criteria) {
+      const k = c.criterion.trim().toLowerCase();
+      const prev = byKey.get(k);
+      if (!prev) byKey.set(k, { ...c });
+      else if (prev.passed && !c.passed) byKey.set(k, { ...c });
+    }
+  }
+  return [...byKey.values()];
 }

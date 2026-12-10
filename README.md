@@ -23,7 +23,7 @@ flowchart LR
 2. **Plan milestones.** The Architect plans a feature once into 2-5 milestones with acceptance criteria and a test plan.
 3. **Implement.** The Engineer writes code and tests in a git worktree, not in the main checkout.
 4. **Checks.** Diff size and relevance, new tests, type check and build, no regression, and the runtime gate. The gate loads pages like a browser: scripts and styles must load with the right content type, ids that scripts look up must exist, plain GET APIs must answer, and new pages must be linked from the navigation.
-5. **Code review.** The Reviewer reads the real diff and judges each acceptance criterion.
+5. **Code review.** Two reviewers on different models read the real diff and judge each acceptance criterion; both must approve. Replies from tiny models (under 20B) don't count.
 6. **QA agent.** After the review approves, it checks the running app against each acceptance criterion as a user journey.
 7. **Merge, push, deploy.** The merge is `--no-ff`, followed by a re-check on the main checkout (reverted on regression). With `EVOLVE_AUTO_DEPLOY=true` (the default) the child app is rebuilt and restarted.
 
@@ -111,6 +111,7 @@ Set values in `.env` (see [.env.example](.env.example)). The most important ones
 | `EVOLVE_DAILY_BUDGET_USD` | 0.00 | Daily spend cap |
 | `EVOLVE_AUTO_DEPLOY` | `true` | Rebuild and restart the child app after each delivery (`false`: deploy from the dashboard) |
 | `EVOLVE_QA_AGENT` | on | `false` skips the QA agent |
+| `EVOLVE_REVIEW_CONSENSUS` | on | Two different models must both approve; `false` = one reviewer |
 | `EVOLVE_RUNTIME_CHECK` | on | `false` skips the runtime browser gate |
 | `EVOLVE_ADMIN_TOKEN` | empty | Required for every API change in production |
 

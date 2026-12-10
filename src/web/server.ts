@@ -129,6 +129,13 @@ async function boot() {
       scheduleBackup(5_000, "after unblocking features");
     }
     const r = restructureBacklog();
+    const { queueProductFoundations } = await import("../delivery/backlog.js");
+    const queued = queueProductFoundations();
+    if (queued.length) {
+      log.info({ queued }, "Queued the design system and Today home screen ahead of other features");
+      const { scheduleBackup } = await import("../db/persist.js");
+      scheduleBackup(5_000, "after queueing product foundations");
+    }
     if (r.featuresCreated || r.ideasLinked) {
       log.info(r, "Backlog restructured into features");
       const { scheduleBackup } = await import("../db/persist.js");

@@ -88,11 +88,11 @@ export interface BudgetPolicy {
 const DEFAULT_AGENT_ITERATION_CAPS: Record<string, number> = {
   // A run may spend many requests, and one phase may need several of them
   // (e.g. several implement attempts and corrections for one milestone).
-  plan: 3, implement: 20, review: 10, strategize: 2, observe: 2, analyse: 6,
+  plan: 3, implement: 20, review: 16, strategize: 2, observe: 2, analyse: 6,
 };
 
 const DEFAULT_AGENT_CAPS: Record<string, number> = {
-  observe: 24, strategize: 12, plan: 24, implement: 48, review: 36, analyse: 20, classify: 10, summarize: 10,
+  observe: 24, strategize: 12, plan: 24, implement: 48, review: 48, analyse: 20, classify: 10, summarize: 10,
 };
 
 export function defaultPolicy(): BudgetPolicy {
@@ -412,6 +412,36 @@ export interface BudgetedCallOptions {
   /** Parse the reply as JSON (re-asking once if it isn't, as the retry). */
   jsonMode?: boolean;
   expectKey?: string;
+  /**
+   * Smallest model (billions of parameters, read off the served model's name)
+   * whose reply counts. The gateway's free pool sometimes answers with a 1–2B
+   * model; for judgement calls (review, QA, diagnosis, planning) such a reply is
+   * discarded and the call retried, which lands on another key/model.
+   */
+  minParamsB?: number;
+}
+
+/**
+ * Parameter count in billions read off a model id, or null when the name doesn't say.
+ * "lfm-3-1.7b" → 1.7, "nemotron-3-nano-omni-30b-a3b" → 30 (a3b is the active
+ * count of a mixture-of-experts model, not its size), "gpt-oss-120b" → 120.
+ */
+export function modelParamsB(model: string): number | null {
+  const name = model.toLowerCase().split("/").pop() ?? "";
+  let best: number | null = null;
+  for (const m of name.matchAll(/(?:^|[-_:.])(a)?(\d+(?:\.\d+)?)b(?=$|[-_:.])/g)) {
+    if (m[1]) continue; // active parameters
+    const n = Number(m[2]);
+    if (best === null || n > best) best = n;
+  }
+  return best;
+}
+
+/** True when a reply from this model is too small to trust for the call. */
+export function tooSmall(model: string, minParamsB?: number): boolean {
+  if (!minParamsB) return false;
+  const n = modelParamsB(model);
+  return n !== null && n < minParamsB;
 }
 
 export interface BudgetedResult<T = unknown> {
@@ -494,6 +524,12 @@ export async function budgetedCall<T = Record<string, unknown>>(
     recordSuccess();
 
     const meta = { model: res.model, inputTokens, outputTokens, estimatedCost: cost };
+    if (tooSmall(res.model, opts.minParamsB) && attempt < maxAttempts) {
+      // Discard and retry: the next request rotates to another key, usually another model.
+      lastError = new LLMCallError(`The ${agent} reply came from ${res.model}, smaller than the ${opts.minParamsB}B this call needs`, "invalid_response", "iteration");
+      sqlite.prepare("UPDATE llm_calls SET error = ? WHERE id = ?").run(`discarded: model too small (${res.model})`, rowId);
+      continue;
+    }
     if (!opts.jsonMode) return { content: res.content, data: res.content as unknown as T, meta };
     try {
       return { content: res.content, data: extractJson(res.content, opts.expectKey) as T, meta };

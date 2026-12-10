@@ -301,6 +301,44 @@ export function unblockAfterBrowserGate(cutoff = "2026-12-10T12:00:00Z"): string
   return rows.map((r) => r.title);
 }
 
+/**
+ * One-time: put the design system first, then a "Today" home screen built on it.
+ * Raises the shell feature's value, creates Today (depends on the shell) if
+ * missing, and never duplicates. Runs once the shell feature exists; flag-guarded.
+ */
+export const PRODUCT_FOUNDATIONS_FLAG = "product_foundations_v1";
+export const TODAY_TITLE = "Today home screen: habits, due todos and a daily summary";
+export function queueProductFoundations(): string[] {
+  if (sqlite.prepare("SELECT 1 FROM system_config WHERE key = ?").get(PRODUCT_FOUNDATIONS_FLAG)) return [];
+  const shell = (sqlite.prepare("SELECT * FROM features WHERE status != 'superseded' AND lower(title) LIKE 'shared app shell%' ORDER BY created_at LIMIT 1").get() as FeatureRow | undefined);
+  if (!shell) return []; // retried on the next boot, once the roadmap has been imported
+  const changed: string[] = [];
+  const raise = (id: string, v: number) => sqlite.prepare("UPDATE features SET value_score = ?, updated_at = ? WHERE id = ?").run(v, now(), id);
+  raise(shell.id, 90);
+  changed.push(shell.title);
+  let today = (sqlite.prepare("SELECT * FROM features WHERE status != 'superseded' AND lower(title) LIKE 'today home screen%' LIMIT 1").get() as FeatureRow | undefined) ?? null;
+  if (!today) {
+    today = createFeature({
+      title: TODAY_TITLE,
+      kind: "feature",
+      source: "user",
+      dependencies: [shell.id],
+      description: "A Today screen at / that is the app's home: today's habits with one-tap check-in, todos due today or overdue, and a short summary (habits done, todos left, current streaks). Built on the shared design system (tokens, cards, buttons, empty states, toasts), linked first in the shared navigation, with a JSON API (GET api/today, POST api/today/habits/:id/check) and tests.",
+      acceptance: [
+        "GET / renders the Today page with today's habits, due todos and a summary, using the shared design system",
+        "A habit can be checked in with one tap and the summary updates",
+        "Today is the first item in the shared navigation",
+      ],
+      scores: { userImpact: 9, productValue: 9, technicalSignificance: 7, completeness: 8, dependencies: 6, effortIterations: 4, risk: 3, roadmapRelevance: 9 },
+    });
+    changed.push(today.title);
+  }
+  raise(today.id, 88);
+  sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .run(PRODUCT_FOUNDATIONS_FLAG, JSON.stringify(changed), now());
+  return changed;
+}
+
 // ---------- Restructuring the old backlog ----------
 
 interface IdeaLite { id: string; title: string; description: string; category: string; source: string | null; status: string; kind: string | null }

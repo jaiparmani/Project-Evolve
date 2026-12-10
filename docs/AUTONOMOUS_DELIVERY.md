@@ -76,6 +76,18 @@ with scripts that 404'd: `/tools/:tool/` matched `/tools/x.js` in Express 5. Uni
 rejects only with concrete, quoted evidence (`user_acceptance` failure → correction). One `review`-budget request;
 an unreadable reply does not block. `EVOLVE_QA_AGENT=false` turns it off.
 
+**Two reviewers must agree** (`reviewDeliveryConsensus` in `src/agents/critic.ts`). Free models are individually
+unreliable but make different mistakes, so after the first review approves, a second one is asked for; the gateway
+rotates keys and providers per request, so it usually lands on a different model. Both must approve, and a criterion
+passes only if both pass it. A rejection decides in one call; an approval costs two (three if the same model answers
+twice). `EVOLVE_REVIEW_CONSENSUS=false` returns to a single reviewer.
+
+**Replies from tiny models don't count.** The gateway's free pool sometimes answers with a 1–2B model (a review in
+production came from a 1.7B one). For plan, implement, review, analyse and strategize calls, a reply from a model
+smaller than 20B (read off the model id; `MIN_PARAMS_B` in `src/llm/router.ts`) is discarded and the call retried.
+Review is pinned to a strong free model on OpenRouter keys; other providers use their own large defaults. All of this
+costs $0: the project uses free models only.
+
 There is also an extra static check, **Works under the /app mount**: added client-side code must not use
 root-absolute URLs (`fetch("/api/x")`, `href="/todos"`). The child app runs behind `/app/`, so those would
 reach the control room instead of the child's own server.
@@ -174,6 +186,7 @@ never reported as success.
 | `EVOLVE_MIN_SOURCE_LINES` | 15 | Smallest change that counts |
 | `EVOLVE_VERIFY_AFTER_MERGE` | `true` | Re-test main after merge; revert on regression |
 | `EVOLVE_AUTO_DEPLOY` | `true` | Rebuild and restart the child app after each delivery. `false` gates it behind Delivery → Deploy |
+| `EVOLVE_REVIEW_CONSENSUS` | on | `false` uses a single reviewer instead of two agreeing models |
 | `EVOLVE_QA_AGENT` | on | `false` skips the QA agent (the runtime gate still runs) |
 | `EVOLVE_ITERATION_MINUTES` | 90 | Wall-clock limit per iteration |
 | `EVOLVE_MAX_CYCLES_PER_DAY` | 1 | Scheduled runs per UTC day (0 = no limit). Retries of that run and manual runs don't count. Change it live with `PUT /api/scheduler {"maxRunsPerDay": n}` |
