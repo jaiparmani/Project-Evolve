@@ -54,5 +54,7 @@ the evals track them.
 | Unused areas proposed for retirement | `src/product/loop.ts` `proposeRetirements` |
 | Monthly report: shipped, usage, calls per milestone, $0 | `src/product/loop.ts` `monthlyReportText`, `GET /api/report/monthly` |
 
+Delivery cadence: 3 runs a day, every 8 hours (00:00, 08:00 and 16:00 UTC; `src/core/cadence.ts`), within raised free-model limits (110 calls and 2.5M tokens a day, 30M a month, $0).
+
 All of these run from `src/core/hourly.ts` after every scheduler slot. Each one
 decides for itself whether it is due, and only proposes changes.

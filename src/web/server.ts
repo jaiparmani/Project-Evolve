@@ -209,6 +209,11 @@ async function boot() {
 
   // No loop is started on boot any more. The scheduler runs one iteration per
   // slot, and only once an operator has enabled it.
+  try {
+    const { applyCadence } = await import("../core/cadence.js");
+    const cadence = applyCadence();
+    if (cadence) { log.info({ cadence }, "Delivery cadence updated"); const { scheduleBackup } = await import("../db/persist.js"); scheduleBackup(5_000, "after the cadence change"); }
+  } catch (e) { log.warn({ error: (e as Error).message }, "Cadence update failed"); }
   const { ensureProjectAndRunCycle } = await import("../api/routes.js");
   const { holdForDeploy } = await import("../deploy/update-gate.js");
   startScheduler(() => ensureProjectAndRunCycle(), { holdForDeploy });
