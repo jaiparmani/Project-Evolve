@@ -40,6 +40,8 @@ export interface RecoveryDecision {
   /** Files the next attempt should work in, if the current plan's are wrong. */
   files?: { create: string[]; modify: string[] };
   reduce?: ReducedScope;
+  /** A general rule that would have prevented this failure (kept only if the milestone then ships). */
+  lesson?: string;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (truncated)` : s);
@@ -78,6 +80,7 @@ Return JSON:
 {
   "diagnosis": "the actual root cause, citing file and line",
   "approach": "exact steps for the next attempt: what to change where, and what not to do again",
+  "lesson": "one general rule for future work in this codebase that would have prevented this failure (not specific to this milestone), or \"\" if none",
   "files": { "create": [], "modify": [] }${input.mode === "reduce" ? `,
   "reduce": {
     "title": "the smaller milestone, outcome-focused",
@@ -102,6 +105,8 @@ export function parseRecovery(data: unknown, mode: RecoveryInput["mode"]): Recov
   const approach = typeof o.approach === "string" ? o.approach.trim() : "";
   if (diagnosis.length < 10 || approach.length < 10) throw new Error("The recovery agent gave no usable diagnosis");
   const out: RecoveryDecision = { diagnosis: diagnosis.slice(0, 2000), approach: approach.slice(0, 2000) };
+  const lesson = typeof o.lesson === "string" ? o.lesson.replace(/\s+/g, " ").trim() : "";
+  if (lesson.length >= 20) out.lesson = lesson.slice(0, 400);
   const files = fileSet(o.files);
   if (files.create.length + files.modify.length) out.files = files;
   if (mode === "reduce") {

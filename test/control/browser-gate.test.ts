@@ -15,7 +15,7 @@ import { qaCheck, describeServedApp } from "../../src/agents/qa.ts";
 /** A tiny app (no deps) served like the child app: pages get <base href="/app/">. */
 function fixtureApp(opts: { swallowAssets: boolean; linkHabits: boolean; wrongId?: boolean; brokenApi?: boolean }): string {
   const dir = mkdtempSync(join(tmpdir(), "gate-"));
-  const page = (body: string) => `<!doctype html><html><head><base href="/app/"><link rel="stylesheet" href="styles/app.css"></head><body><nav><a href="tools/overview/">Overview</a>${opts.linkHabits ? '<a href="tools/habits/">Habits</a>' : ""}</nav>${body}</body></html>`;
+  const page = (body: string) => `<!doctype html><html lang="en"><head><title>App</title><base href="/app/"><style>a{display:inline-block;min-height:44px;min-width:44px}</style><link rel="stylesheet" href="styles/app.css"></head><body><nav><a href="tools/overview/">Overview</a>${opts.linkHabits ? '<a href="tools/habits/">Habits</a>' : ""}</nav>${body}</body></html>`;
   const files: Record<string, { type: string; body: string }> = {
     "/": { type: "text/html", body: page("<h1>Home</h1>") },
     "/tools/overview/": { type: "text/html", body: page("<h1>Overview</h1>") },

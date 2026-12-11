@@ -5,6 +5,10 @@
  *  1. Page check (deterministic, no LLM): load each page and record uncaught
  *     JavaScript errors, console errors and failed same-origin requests — what
  *     no static check can see (a script that loads but throws).
+ *     It also runs accessibility (axe-core, WCAG 2.x A/AA, serious and critical
+ *     issues only) and performance checks (load over 3 s twice in a row, layout
+ *     shift over 0.1). Problems are compared with the code before the change, so
+ *     only new ones block.
  *  2. Journeys: short declarative user journeys (written by the QA agent) are run
  *     step by step. The browser, not the model, decides whether they pass.
  *
@@ -127,11 +131,61 @@ export async function browserCheckPages(port: number, paths: string[]): Promise<
         await page.goto(urlFor(port, p), { waitUntil: "load", timeout: 15_000 });
         await page.waitForTimeout(400); // let DOMContentLoaded handlers and first fetches run
       } catch (e) { errors.push(`page did not load: ${clean((e as Error).message.split("\n")[0])}`); }
-      const problems = [...new Set([...errors.map((x) => `browser ${x}`), ...failed.map((x) => `browser request ${x}`)])];
-      out.push({ path: p, problems: problems.slice(0, 8) });
+      const quality = errors.some((x) => x.startsWith("page did not load")) ? [] : await pageQuality(page, port, p);
+      const problems = [...new Set([...errors.map((x) => `browser ${x}`), ...failed.map((x) => `browser request ${x}`), ...quality])];
+      out.push({ path: p, problems: problems.slice(0, 12) });
     }
     return out;
   });
+}
+
+export function a11yEnabled(): boolean { return process.env.EVOLVE_A11Y_CHECK !== "false"; }
+export const SLOW_LOAD_MS = 3_000;
+export const MAX_LAYOUT_SHIFT = 0.1;
+const AXE_PATH = resolve(process.cwd(), "node_modules/axe-core/axe.min.js");
+
+/** Load time (ms) and cumulative layout shift of the page that is open. */
+// Browser-side code as strings: this project compiles without the DOM types.
+const MEASURE_JS = `new Promise((done) => {
+  const nav = performance.getEntriesByType("navigation")[0];
+  let cls = 0;
+  try {
+    new PerformanceObserver((list) => { for (const e of list.getEntries()) if (!e.hadRecentInput) cls += e.value; })
+      .observe({ type: "layout-shift", buffered: true });
+  } catch (e) {}
+  setTimeout(() => done({ loadMs: nav ? Math.round(nav.loadEventEnd || nav.domContentLoadedEventEnd) : 0, cls: Math.round(cls * 1000) / 1000 }), 50);
+})`;
+const AXE_JS = `axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] }, resultTypes: ["violations"] })
+  .then((r) => r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id + " (" + v.impact + ")"))`;
+
+/** Load time (ms) and cumulative layout shift of the page that is open. */
+const measure = (page: Page) => page.evaluate(MEASURE_JS) as Promise<{ loadMs: number; cls: number }>;
+
+/**
+ * Accessibility and performance problems on the page that is open, as stable
+ * strings (no counts or timings) so the same issue before and after a change
+ * compares equal.
+ */
+async function pageQuality(page: Page, port: number, path: string): Promise<string[]> {
+  const out: string[] = [];
+  try {
+    let m = await measure(page);
+    if (m.loadMs > SLOW_LOAD_MS) {
+      // One slow load on a shared host is noise; two in a row is the page.
+      await page.goto(urlFor(port, path), { waitUntil: "load", timeout: 15_000 });
+      m = await measure(page);
+    }
+    if (m.loadMs > SLOW_LOAD_MS) out.push(`browser slow page load (over ${SLOW_LOAD_MS / 1000}s)`);
+    if (m.cls > MAX_LAYOUT_SHIFT) out.push(`browser layout shift over ${MAX_LAYOUT_SHIFT}`);
+  } catch { /* measuring is best effort */ }
+  if (a11yEnabled() && existsSync(AXE_PATH)) {
+    try {
+      await page.addScriptTag({ path: AXE_PATH });
+      const ids = await page.evaluate(AXE_JS) as string[];
+      for (const id of ids.slice(0, 6)) out.push(`browser accessibility: ${id}`);
+    } catch (e) { log.debug({ error: (e as Error).message }, "Accessibility check could not run"); }
+  }
+  return out;
 }
 
 const describeStep = (s: Step) => JSON.stringify(s).slice(0, 160);

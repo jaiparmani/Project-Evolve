@@ -12,10 +12,11 @@ import { parseJourneys, blockingJourneyFailures } from "../../src/delivery/brows
 import { withJourneyResults, qaCheck } from "../../src/agents/qa.ts";
 
 /** A habits-like app: the form adds an item to the list through the API. `broken` makes the script throw. */
-function app(opts: { broken?: boolean; dropsItem?: boolean } = {}): string {
+function app(opts: { broken?: boolean; dropsItem?: boolean; inaccessible?: boolean } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "browser-"));
-  const page = `<!doctype html><html><head><base href="/app/"></head><body><nav><a href="tools/habits/">Habits</a></nav>
-<form id="habit-form"><input name="name"><button type="submit">Add</button></form><ul id="habit-list"></ul><p id="status"></p>
+  const input = opts.inaccessible ? '<input name="name">' : '<label>Habit <input name="name"></label>';
+  const page = `<!doctype html><html lang="en"><head><title>Habits</title><base href="/app/"><style>button,a{display:inline-block;min-height:44px;min-width:44px}</style></head><body><nav><a href="tools/habits/">Habits</a></nav>
+<form id="habit-form">${input}<button type="submit">Add</button></form><ul id="habit-list"></ul><p id="status"></p>
 <script src="tools/habits.js"></script></body></html>`;
   const js = `${opts.broken ? "undefinedFunction();" : ""}
 document.getElementById('habit-form').addEventListener('submit', async (e) => {
@@ -66,6 +67,12 @@ test("a script that throws in the browser is a page problem", async (t) => {
   assert.ok(probs.some((x) => /browser uncaught error: .*undefinedFunction/.test(x)), probs.join("\n"));
   const ok = await probeRuntime(app(), ["/", "/tools/habits/"]);
   assert.deepEqual(ok.results.find((r) => r.path === "/tools/habits/")!.problems ?? [], []);
+});
+
+test("accessibility: an unlabelled input is a page problem, so a change that adds one is blocked", async (t) => {
+  const p = await probeRuntime(app({ inaccessible: true }), ["/tools/habits/"]);
+  if (!p.browser?.available) return t.skip(p.browser?.reason ?? "no browser");
+  assert.deepEqual(p.results[0].problems, ["browser accessibility: label (critical)"]);
 });
 
 test("journeys run in a real browser: a working flow passes, an invented selector is 'setup', not a blocker", async (t) => {

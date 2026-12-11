@@ -876,7 +876,7 @@ http.createServer((req, res) => {
   if (req.url === "/tools/a/") return res.end("page a");
   if (req.url === "/tools/gone/") { res.statusCode = 302; res.setHeader("Location", "/tools/nowhere/"); return res.end(); }
   if (req.url === "/tools/raw/") { res.setHeader("Content-Type", "text/html"); return res.end("<title>Tool – {{title}}</title><h1>{{ heading }}</h1><script>const t = '{{client}}';</script>"); }
-  if (req.url === "/tools/ok/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); return res.end("<title>Tool – Calculator</title><script>const tpl = '{{name}}';</script><p>Calculator</p>"); }
+  if (req.url === "/tools/ok/") { res.setHeader("Content-Type", "text/html; charset=utf-8"); return res.end("<html lang=en><title>Tool – Calculator</title><script>const tpl = '{{name}}';</script><p>Calculator</p>"); }
   if (req.url === "/loop/") { res.statusCode = 301; res.setHeader("Location", "/loop/"); return res.end(); }
   if (req.url === "/broken") { console.error("Error: ENOENT: no such file, open 'views/broken.html' base=" + process.env.BASE_PATH); res.statusCode = 500; return res.end(); }
   res.statusCode = req.url === "/" ? 200 : 404; res.end();

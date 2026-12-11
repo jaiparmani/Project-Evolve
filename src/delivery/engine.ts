@@ -30,6 +30,7 @@ import {
 } from "./backlog.js";
 import { createIteration, transition, currentState, unfinishedIterations, TERMINAL, type DeliveryState } from "./state.js";
 import { recoverMilestone, type RecoveryInput, type RecoveryDecision } from "../agents/recovery.js";
+import { recordLessonCandidate, promoteLesson } from "./lessons.js";
 import { probeRuntime, pathsToProbe, type RuntimeProbe } from "./runtime.js";
 import { acceptanceTest, qaCheck, withJourneyResults } from "../agents/qa.js";
 import type { Journey } from "./browser.js";
@@ -606,6 +607,7 @@ async function iterate(ctx: Ctx, signal: AbortSignal): Promise<DeliveryResult> {
           attempts: attemptEvidence(m.id), sources: recoverySources(ctx.worktree.buildDir, files, touched, cause), testScript: testScriptOf(ctx.worktree.buildDir),
         });
         lastRecovery = decision;
+        recordLessonCandidate(m.id, decision.lesson);
         recoveryNote = `Recovery diagnosis: ${decision.diagnosis}\nRequired approach: ${decision.approach}`;
         if (decision.files) {
           files = { create: [...new Set([...files.create, ...decision.files.create])], modify: [...new Set([...files.modify, ...decision.files.modify])] };
@@ -771,6 +773,8 @@ async function commitAndRecord(ctx: Ctx, m: MilestoneRow, report: VerificationRe
   deps.git.deleteBranch(wt.root, wt.branch);
 
   const { featureCompleted } = completeMilestone(m.id, ctx.id, sha!);
+  const learned = promoteLesson(m.id);
+  if (learned) log.info({ lesson: learned }, "Recovery lesson proven by a shipped milestone; added to the engineer's rules");
   if (featureCompleted) {
     sqlite.prepare("UPDATE ideas SET status = 'shipped', updated_at = ? WHERE feature_id = ? AND status IN ('queued', 'failed', 'blocked', 'proposed', 'ready')")
       .run(new Date().toISOString(), feature.id);
