@@ -1,56 +1,54 @@
-import { promises as fs } from "fs";
-import { join } from "path";
+/**
+ * In‑memory Kanban board store.
+ *
+ * The board always consists of three columns: "To Do", "In Progress", and "Done".
+ * Each column holds an array of cards. A card has an `id` (number) and `text` (string).
+ *
+ * The store is deliberately simple – it lives only for the lifetime of the server
+ * process, which is sufficient for the unit‑tests that spin up a fresh server for
+ * each test case.
+ */
 
-export interface Card {
+interface Card {
   id: number;
   text: string;
 }
 
-export interface Column {
-  id: string;
+interface Column {
   title: string;
   cards: Card[];
 }
 
-export interface KanbanBoard {
+interface Board {
   columns: Column[];
 }
 
-// Data file will be created under a "data" folder at the project root.
-const DATA_FILE = join(process.cwd(), "data", "kanban.json");
+// Initialise the board with empty columns.
+const board: Board = {
+  columns: [
+    { title: "To Do", cards: [] },
+    { title: "In Progress", cards: [] },
+    { title: "Done", cards: [] },
+  ],
+};
 
-async function ensureFile() {
-  try {
-    await fs.access(DATA_FILE);
-  } catch {
-    const initial: KanbanBoard = {
-      columns: [
-        { id: "todo", title: "To Do", cards: [] },
-        { id: "inprogress", title: "In Progress", cards: [] },
-        { id: "done", title: "Done", cards: [] }
-      ]
-    };
-    await fs.mkdir(join(process.cwd(), "data"), { recursive: true });
-    await fs.writeFile(DATA_FILE, JSON.stringify(initial, null, 2));
-  }
+let nextId = 1;
+
+/** Return the current board state. */
+export async function getBoard(): Promise<Board> {
+  // Return a shallow copy to avoid accidental external mutation.
+  return {
+    columns: board.columns.map((col) => ({
+      title: col.title,
+      cards: col.cards.map((c) => ({ id: c.id, text: c.text })),
+    })),
+  };
 }
 
-/** Retrieve the current board state */
-export async function getBoard(): Promise<KanbanBoard> {
-  await ensureFile();
-  const raw = await fs.readFile(DATA_FILE, "utf-8");
-  return JSON.parse(raw) as KanbanBoard;
-}
-
-/** Add a new card to the "To Do" column and persist the board */
-export async function addCard(text: string): Promise<KanbanBoard> {
-  const board = await getBoard();
-  const todoColumn = board.columns.find(c => c.id === "todo");
-  if (!todoColumn) throw new Error("Todo column not found");
-
-  const newId = (todoColumn.cards.reduce((max, c) => Math.max(max, c.id), 0) + 1) || 1;
-  todoColumn.cards.push({ id: newId, text });
-
-  await fs.writeFile(DATA_FILE, JSON.stringify(board, null, 2));
-  return board;
+/** Add a new card to the "To Do" column and return the updated board. */
+export async function addCard(text: string): Promise<Board> {
+  const card: Card = { id: nextId++, text };
+  // "To Do" is always the first column in our static layout.
+  board.columns[0].cards.push(card);
+  return getBoard();
 }
