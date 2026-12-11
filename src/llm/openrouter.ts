@@ -1,7 +1,17 @@
 import { config } from "../core/config.js";
 import { childLogger } from "../core/logger.js";
+import { Agent, fetch as undiciFetch } from "undici";
 
 const log = childLogger("llm");
+
+/**
+ * Node's fetch gives up after 300 s without response headers ("fetch failed").
+ * The gateway may take longer than that for one call: it gives each provider
+ * key 90 s and moves on to the next, so slow implement calls (600 s budget)
+ * were cut off just as a later key answered (Dec 2026). The per-call
+ * AbortSignal is the only time limit for LLM requests.
+ */
+const llmDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0, keepAliveTimeout: 10_000 });
 
 export interface LLMMessage {
   role: "system" | "user" | "assistant";
@@ -110,7 +120,7 @@ export class LLMClient {
     const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
 
     log.debug({ url, model }, "LLM request");
-    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+    const res = await undiciFetch(url, { method: "POST", headers, body: JSON.stringify(body), signal, dispatcher: llmDispatcher });
     if (!res.ok) throw new LLMHttpError(res.status, await res.text().catch(() => ""));
 
     const data = (await res.json()) as Record<string, any>;

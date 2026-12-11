@@ -524,8 +524,12 @@ export async function budgetedCall<T = Record<string, unknown>>(
         const quota = quotaErrorFrom(status, (err as LLMHttpError).body);
         if (quota) {
           pauseForQuota(quota);
-          openBreaker(`Gateway quota exhausted: ${quota.message}`, quota.resetAt);
-          throw new LLMCallError(`LLM quota used up${quota.resetAt ? ` until ${quota.resetAt}` : ""}`, "quota", "global", quota.resetAt);
+          // No reset time from the gateway still means a known end to the pause
+          // (pauseForQuota's fallback). Passing it on lets the engine schedule a
+          // resume; with null the run stopped for the whole day (Dec 2026).
+          const until = quota.resetAt ?? quotaPause()?.until ?? null;
+          openBreaker(`Gateway quota exhausted: ${quota.message}`, until);
+          throw new LLMCallError(`LLM quota used up${until ? ` until ${until}` : ""}`, "quota", "global", until);
         }
         // A plain rate limit is transient: it is never retried here (no tight
         // loop), but counts towards the breaker, and the delivery retry engine
