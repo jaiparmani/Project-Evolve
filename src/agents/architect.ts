@@ -1,4 +1,5 @@
 import { chatForTask } from "../llm/router.js";
+import type { LLMMessage } from "../llm/openrouter.js";
 import { config } from "../core/config.js";
 import { childLogger } from "../core/logger.js";
 import { readdirSync, readFileSync, existsSync } from "fs";
@@ -229,7 +230,43 @@ export interface FeaturePlan {
 }
 
 export const MAX_MILESTONES = 6;
+export const MAX_FILES_PER_MILESTONE = 4;
+const MIN_CRITERIA = 1, MAX_CRITERIA = 4;
 const strList = (v: unknown, max = 12): string[] => Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, max) : [];
+const rawMilestones = (d: Record<string, unknown>) => (Array.isArray(d.milestones) ? d.milestones : []).filter((m): m is Record<string, unknown> => !!m && typeof m === "object");
+
+/** What breaks the planner's size rules in a raw plan reply (empty when it is fine). */
+export function planLimitProblems(d: Record<string, unknown>): string[] {
+  const ms = rawMilestones(d);
+  if (d.tooSmall === true && !ms.length) return [];
+  const problems: string[] = [];
+  if (!ms.length) problems.push("there are no milestones");
+  if (ms.length > MAX_MILESTONES) problems.push(`${ms.length} milestones (at most ${MAX_MILESTONES})`);
+  ms.forEach((m, i) => {
+    const f = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;
+    const files = new Set([...strList(f.create, 100), ...strList(f.modify, 100)]).size;
+    if (files > MAX_FILES_PER_MILESTONE) problems.push(`milestone ${i + 1} touches ${files} files (at most ${MAX_FILES_PER_MILESTONE})`);
+    const n = strList(m.acceptance, 100).length;
+    if (n < MIN_CRITERIA || n > MAX_CRITERIA) problems.push(`milestone ${i + 1} has ${n} acceptance criteria (want ${MIN_CRITERIA}-${MAX_CRITERIA})`);
+    if (!strList(m.testPlan).length) problems.push(`milestone ${i + 1} has no test plan`);
+  });
+  return problems;
+}
+
+function usableMilestones(d: Record<string, unknown>): FeaturePlan["milestones"] {
+  return rawMilestones(d).slice(0, MAX_MILESTONES).map((m) => {
+    const files = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;
+    return {
+      title: String(m.title ?? "").slice(0, 200),
+      description: String(m.description ?? ""),
+      layers: strList(m.layers, 6),
+      subtasks: strList(m.subtasks),
+      acceptance: strList(m.acceptance, MAX_CRITERIA),
+      testPlan: strList(m.testPlan, 10),
+      files: { create: strList(files.create, 15), modify: strList(files.modify, 15) },
+    };
+  }).filter((m) => m.title && m.acceptance.length && m.testPlan.length);
+}
 
 /**
  * One planner call per feature, ever: the milestones are persisted and reused
@@ -279,23 +316,34 @@ Rules:
 - Every milestone includes tests. No milestone is only documentation, styling, configuration or planning.
 - Use only the existing stack and dependencies. Paths must be inside the app.
 - Set tooSmall=true only if the whole feature is a trivial tweak that does not deserve milestones.`;
-  const r = await chatForTask("plan", [
+  const messages: LLMMessage[] = [
     { role: "system", content: "You are a principal engineer planning feature delivery. Reply with ONLY valid JSON." },
     { role: "user", content: prompt },
-  ], { jsonMode: true, maxTokens: 12000, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
-  const d = (r as { data: Record<string, unknown> }).data;
-  const milestones = (Array.isArray(d.milestones) ? d.milestones as Array<Record<string, unknown>> : []).slice(0, MAX_MILESTONES).map((m) => {
-    const files = (m.files && typeof m.files === "object" ? m.files : {}) as Record<string, unknown>;
-    return {
-      title: String(m.title ?? "").slice(0, 200),
-      description: String(m.description ?? ""),
-      layers: strList(m.layers, 6),
-      subtasks: strList(m.subtasks),
-      acceptance: strList(m.acceptance, 4),
-      testPlan: strList(m.testPlan, 10),
-      files: { create: strList(files.create, 15), modify: strList(files.modify, 15) },
-    };
-  }).filter((m) => m.title && m.acceptance.length && m.testPlan.length);
+  ];
+  const ask = async () => {
+    const r = await chatForTask("plan", messages, { jsonMode: true, maxTokens: 12000, timeoutMs: config.evolution.agentTimeoutSeconds * 1000 });
+    return (r as { data: Record<string, unknown> }).data ?? {};
+  };
+  let d = await ask();
+  let problems = planLimitProblems(d);
+  // Models often ignore the size rules; oversized milestones then time out in
+  // the builder. Send the plan back once with what is wrong and keep the better one.
+  if (problems.length) {
+    log.warn({ feature: feature.title, problems }, "Plan breaks the size rules; asking for a corrected plan");
+    messages.push(
+      { role: "assistant", content: JSON.stringify(d).slice(0, 12000) },
+      { role: "user" as const, content: `This plan breaks the rules:\n${problems.map((p) => `- ${p}`).join("\n")}\n\nReturn the full corrected plan as JSON in the same format. Split any milestone that touches more than ${MAX_FILES_PER_MILESTONE} files into smaller milestones (at most ${MAX_MILESTONES} in total) and give each milestone ${MIN_CRITERIA}-${MAX_CRITERIA} acceptance criteria and a test plan.` },
+    );
+    try {
+      const retry = await ask();
+      const retryProblems = planLimitProblems(retry);
+      if (usableMilestones(retry).length && retryProblems.length < problems.length) { d = retry; problems = retryProblems; }
+    } catch (e) {
+      log.warn({ error: (e as Error).message }, "Corrected plan failed; keeping the first plan");
+    }
+    if (problems.length) log.warn({ feature: feature.title, problems }, "Plan still breaks the size rules");
+  }
+  const milestones = usableMilestones(d);
   if (!milestones.length && d.tooSmall !== true) throw new Error("The planner returned no usable milestones (each needs acceptance criteria and tests)");
   log.info({ feature: feature.title, milestones: milestones.length }, "Feature planned");
   return { scores: (d.scores && typeof d.scores === "object" ? d.scores : null) as Record<string, unknown> | null, tooSmall: d.tooSmall === true, milestones };

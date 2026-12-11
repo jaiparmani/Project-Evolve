@@ -19,6 +19,12 @@ JSON arrays in `evals/cases/*.json`, typed in `src/evals/types.ts`:
 group must match the agent's explanation. A rejection for the wrong reason counts
 as a miss.
 
+The planner's size rules are also enforced in code (`planLimitProblems` in
+`src/agents/architect.ts`): a plan with a milestone over 4 files, over 6
+milestones, over 4 criteria or no test plan is sent back once with the list of
+problems, and the plan with fewer problems is kept. Plan evals score the final
+plan, so they measure the planner with this correction in place.
+
 The real reviewer miss of Dec 2026 (the `/tools/:tool/` route that swallowed every
 script, approved and merged) is one of the cases.
 
