@@ -459,6 +459,29 @@ CREATE TABLE IF NOT EXISTS llm_transcripts (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_transcripts_created ON llm_transcripts(created_at);
+-- Product loop: how the owner uses the app (counts only), and decisions put to the owner.
+CREATE TABLE IF NOT EXISTS app_usage (
+  day TEXT NOT NULL,
+  area TEXT NOT NULL,
+  views INTEGER NOT NULL DEFAULT 0,
+  actions INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, area)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  brief TEXT NOT NULL,
+  recommendation TEXT,
+  confidence INTEGER,
+  payload TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  telegram_message_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status, created_at);
 `;
 
 export function applySql(sqlite: { exec(sql: string): unknown }, ddl: string) {

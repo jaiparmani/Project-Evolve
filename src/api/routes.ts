@@ -381,6 +381,39 @@ apiRouter.put("/scheduler", (req, res) => {
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
 
+// ---------- Product loop: usage, decisions, monthly report ----------
+
+apiRouter.get("/usage", async (req, res) => {
+  const { usageSummary, activeDays } = await import("../product/usage.js");
+  const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+  res.json({ days, activeDays: activeDays(days), areas: usageSummary(days) });
+});
+
+apiRouter.get("/decisions", async (req, res) => {
+  const { listDecisions } = await import("../product/decisions.js");
+  const status = ["pending", "approved", "skipped"].includes(String(req.query.status)) ? String(req.query.status) as "pending" : undefined;
+  res.json({ decisions: listDecisions(status) });
+});
+
+apiRouter.post("/decisions/:id", async (req, res) => {
+  const { decide } = await import("../product/decisions.js");
+  const action = req.body?.action;
+  if (action !== "approve" && action !== "skip") return res.status(400).json({ error: "action must be approve or skip" });
+  const r = await decide(req.params.id, action);
+  res.status(r.ok ? 200 : r.message === "No such decision" ? 404 : 500).json(r);
+});
+
+apiRouter.post("/product/run", async (_req, res) => {
+  const { runProductLoop } = await import("../product/loop.js");
+  sqlite.prepare("DELETE FROM system_config WHERE key IN ('product_analyst_at', 'product_routing_at', 'product_pm_at')").run();
+  try { res.json(await runProductLoop()); } catch (e) { res.status(500).json({ error: (e as Error).message }); }
+});
+
+apiRouter.get("/report/monthly", async (_req, res) => {
+  const { monthlyReportText } = await import("../product/loop.js");
+  res.json({ text: monthlyReportText() });
+});
+
 // ---------- Integrations (your own data) ----------
 
 apiRouter.get("/integrations", async (_req, res) => {

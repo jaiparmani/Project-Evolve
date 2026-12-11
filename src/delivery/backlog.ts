@@ -339,6 +339,86 @@ export function queueProductFoundations(): string[] {
   return changed;
 }
 
+/**
+ * One-time: re-rank the roadmap around what a single owner actually uses.
+ * Money tracker, offline install and calendar first; adds a Health page and a
+ * What's new page (both depend on the shell); demotes engine-dashboard
+ * features. Never duplicates; flag-guarded; waits for the shell feature.
+ */
+export const YEAR_PLAN_FLAG = "year_plan_features_v1";
+export function queueYearPlanFeatures(): string[] {
+  if (sqlite.prepare("SELECT 1 FROM system_config WHERE key = ?").get(YEAR_PLAN_FLAG)) return [];
+  const byPrefix = (prefix: string) => (sqlite.prepare("SELECT * FROM features WHERE status != 'superseded' AND lower(title) LIKE ? ORDER BY created_at LIMIT 1").get(`${prefix.toLowerCase()}%`) as FeatureRow | undefined) ?? null;
+  const shell = byPrefix("shared app shell");
+  if (!shell) return []; // retried on the next boot
+  const changed: string[] = [];
+  const update = (f: FeatureRow, score: number, description?: string, acceptance?: string[]) => {
+    sqlite.prepare("UPDATE features SET value_score = ?, description = ?, acceptance = ?, updated_at = ? WHERE id = ?")
+      .run(score, description ?? f.description, acceptance ? JSON.stringify(acceptance) : f.acceptance, now(), f.id);
+    changed.push(f.title);
+  };
+
+  const money = byPrefix("expense and budget tracker");
+  if (money) update(money, 80,
+    "A money tracker for one person. Amounts are stored as integer paise (never floats) and shown with INR formatting. Each entry has a date, an amount, a category and a note. Categories can be managed and each category has a monthly budget. A month view shows spent versus budget per category with a simple accessible chart that has a text alternative. Bank statements can be imported from CSV with a preview and duplicate detection (same date, amount and note) before anything is saved. Entries can be exported to CSV. Data stays local to the app in a JSON file store like the other tools. It only tracks and visualises money; it never gives investment advice.",
+    [
+      "Entries are stored as integer paise and displayed as INR (for example 1234.50 is stored as 123450 and shown as ₹1,234.50); no floating-point amounts are persisted",
+      "A month view shows spent versus budget per category, with an accessible chart that has a text alternative",
+      "Importing a bank-statement CSV shows a preview first and skips duplicates (same date, amount and note)",
+      "Entries can be exported to CSV and data persists in the app's local JSON store across restarts",
+    ]);
+
+  const pwa = byPrefix("installable offline app");
+  if (pwa) update(pwa, 78,
+    "Make the app installable and usable offline: a web app manifest with icons, and a service worker that caches the app shell and pages for offline use, using a network-first strategy for api/ calls. An offline fallback page is shown when a page is not cached and the network is down. The app can be installed to a phone home screen. It must work under the /app/ path prefix, so all URLs are relative and the manifest and service worker scope is \"./\".",
+    [
+      "A web app manifest with icons is served and linked from every page, with relative URLs and scope \"./\" so it works under /app/",
+      "A service worker caches the app shell and pages, uses network-first for api/ calls, and shows an offline fallback page when offline",
+      "The app is installable on a phone home screen and the shell loads with the network off",
+    ]);
+
+  const cal = byPrefix("calendar planner");
+  if (cal) update(cal, 74, cal.description?.trim() ? undefined : "A calendar planner: a month and week view of the owner's events, with add, edit and delete, stored locally in the app's JSON store.");
+
+  const scores = { userImpact: 8, productValue: 8, technicalSignificance: 6, completeness: 8, dependencies: 6, effortIterations: 4, risk: 3, roadmapRelevance: 8 };
+  if (!byPrefix("health page")) {
+    const f = createFeature({
+      title: "Health page: today's activity, sleep and a 7-day trend from Apple Health",
+      kind: "feature", source: "user", dependencies: [shell.id], scores,
+      description: "A page at tools/health/, linked in the shared navigation, that reads the owner's data from the host endpoint fetch(\"../integrations/health/summary\"). It returns {\"configured\":true,\"today\":{\"date\",\"steps\",\"exerciseMinutes\",\"sleepHours\",\"activeEnergy\",\"restingHeartRate\"},\"last7\":[same shape],\"links\":[]} or {\"configured\":false}. The page shows today's numbers and a 7-day trend for steps and sleep (accessible, with text alternatives), and a friendly \"Connect Apple Health\" note when not configured or when the request fails. Health data is read-only and never stored by the app. Tests use made-up values.",
+      acceptance: [
+        "tools/health/ is linked in the shared navigation and shows today's steps, exercise minutes, sleep, active energy and resting heart rate from ../integrations/health/summary",
+        "A 7-day trend for steps and sleep is shown, accessible with text alternatives",
+        "When the response is {\"configured\":false} or the request fails, a friendly \"Connect Apple Health\" note is shown; nothing is stored by the app",
+      ],
+    });
+    update(f, 76);
+    sqlite.prepare("UPDATE features SET updated_at = ? WHERE id = ?").run(now(), f.id);
+  }
+  if (!byPrefix("what's new")) {
+    const f = createFeature({
+      title: "What's new page: every shipped feature with a link to try it",
+      kind: "feature", source: "user", dependencies: [shell.id], scores,
+      description: "A page at tools/whats-new/, linked in the shared navigation, that fetches fetch(\"../api/mission-control\") from the host (JSON with shippedLast7Days: [{feature, milestone, finishedAt, url}]) and lists each shipped change with its date and a link to try it, with empty and error states.",
+      acceptance: [
+        "tools/whats-new/ is linked in the shared navigation and lists each item of shippedLast7Days with its feature, milestone, date and a link",
+        "An empty list shows a friendly empty state",
+        "A failed request shows an error state instead of a broken page",
+      ],
+    });
+    update(f, 70);
+  }
+
+  for (const p of ["mission control dashboard page", "feature backlog and iteration history dashboard", "llm usage, budget and system health dashboard"]) {
+    const f = byPrefix(p);
+    if (f) update(f, 35);
+  }
+
+  sqlite.prepare("INSERT INTO system_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .run(YEAR_PLAN_FLAG, JSON.stringify(changed), now());
+  return changed;
+}
+
 // ---------- Restructuring the old backlog ----------
 
 interface IdeaLite { id: string; title: string; description: string; category: string; source: string | null; status: string; kind: string | null }

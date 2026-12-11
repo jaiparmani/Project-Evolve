@@ -10,6 +10,7 @@ const log = childLogger("hourly");
 export async function runHourlyJobs(): Promise<void> {
   const jobs: Array<[string, () => Promise<unknown>]> = [
     ["health habits", async () => (await import("../integrations/health.js")).autofillHabits()],
+    ["product loop", async () => (await import("../product/loop.js")).runProductLoop()],
     ["nightly evals", async () => (await import("../evals/nightly.js")).maybeRunNightlyEvals()],
   ];
   for (const [name, job] of jobs) {

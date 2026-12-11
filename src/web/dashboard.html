@@ -757,6 +757,7 @@
         <!-- Mission Control -->
         <section class="view stack" id="view-mission">
           <div class="card mc-hero" id="mcHero"><div class="skel skel-line" style="width:60%"></div><div class="skel skel-line" style="width:80%"></div></div>
+          <div class="card" id="mcDecisions" hidden></div>
           <div class="card" id="mcWeek"></div>
           <div class="mc-cols">
             <div class="card" id="mcBuilding"></div>
@@ -1445,6 +1446,14 @@
           ${r.status === 'FAILED' && r.error ? `<div class="mc-err">${esc(String(r.error).split('\n')[0])}</div>` : ''}
           <div class="mc-row">${mcLink(r.url)}</div>`;
       }
+      // Decisions waiting for the owner
+      const ds = d.decisions || [];
+      const KIND = { feature: 'New feature', retire: 'Retire', model: 'Model switch' };
+      $('#mcDecisions').hidden = !ds.length;
+      $('#mcDecisions').innerHTML = `<div class="mc-h">Decisions waiting for you (${ds.length})</div>` + ds.map((x) => `<div class="mc-li" style="display:block">
+          <div class="mc-row"><span class="badge info">${esc(KIND[x.kind] || x.kind)}</span><strong style="overflow-wrap:anywhere">${esc(x.title)}</strong></div>
+          ${x.recommendation ? `<div class="mc-sub">${esc(x.recommendation)}${x.confidence != null ? ` (confidence ${esc(x.confidence)}%)` : ''}</div>` : ''}
+          <div class="mc-row" style="margin-top:6px"><button class="btn sm" type="button" data-decide="${esc(x.id)}" data-action="approve">Approve</button><button class="btn sm ghost" type="button" data-decide="${esc(x.id)}" data-action="skip">Skip</button></div></div>`).join('');
       // Week
       const wk = d.shipped_last7_days || d.shipped_last_7_days || [];
       $('#mcWeek').innerHTML = `<div class="mc-h">Shipped this week (${wk.length})</div>` + (wk.length
@@ -1469,7 +1478,8 @@
         <div class="mc-stat"><div class="v">${fmtNum(t.calls)}${t.eval_calls ? ` <small class="muted" style="font-size:12px;font-weight:400">(${fmtNum(t.eval_calls)} evals)</small>` : ''}</div><div class="k">LLM calls</div></div>
         <div class="mc-stat"><div class="v">$${(Number(t.cost_usd) || 0).toFixed(2)}</div><div class="k">Cost</div></div>
         <div class="mc-stat"><div class="v">${esc(br.breaker || 'closed')}</div><div class="k">LLM breaker${br.until ? ' until ' + esc(new Date(br.until).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) : ''}</div></div>
-        <div class="mc-stat"><div class="v" style="font-size:15px">${esc(nrTxt)}</div><div class="k">Next run</div></div></div>`;
+        <div class="mc-stat"><div class="v" style="font-size:15px">${esc(nrTxt)}</div><div class="k">Next run</div></div>
+        <div class="mc-stat"><div class="v">${fmtNum((d.usage || {}).active_days30 || 0)}/30</div><div class="k">Days you used the app</div></div></div>`;
       // Evals
       const ev = mc.evals, ags = (ev && ev.agents && ev.agents.length) ? ev.agents : null;
       let eh = '<div class="mc-h">Agent quality (evals)</div>';
@@ -1487,6 +1497,16 @@
       $('#mcEvals').innerHTML = eh;
       $('#mcTg').textContent = 'Telegram: ' + (d.notifications && d.notifications.telegram ? 'on' : 'off');
     }
+    document.addEventListener('click', async (e) => {
+      const db = e.target.closest('[data-decide]');
+      if (!db) return;
+      db.disabled = true;
+      try {
+        const r = await api('/decisions/' + encodeURIComponent(db.dataset.decide), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: db.dataset.action }) });
+        toast(r.message || 'Done', 'success');
+        await loadMission();
+      } catch (err) { db.disabled = false; toast('Could not decide: ' + err.message, 'error'); }
+    });
     document.addEventListener('click', async (e) => {
       const b = e.target.closest('#mcCopy');
       if (!b) return;

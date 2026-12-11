@@ -61,8 +61,14 @@ export function missionControl(now = new Date()) {
   const nextRun = (sqlite.prepare("SELECT value FROM system_config WHERE key = 'scheduler_next_run_at'").get() as { value: string } | undefined)?.value ?? null;
   const evals = sqlite.prepare(`SELECT agent, sum(passed) AS passed, count(*) AS scored, sum(CASE WHEN kind = 'bug' THEN 1 ELSE 0 END) AS bugs,
     sum(CASE WHEN kind = 'bug' AND passed = 1 THEN 1 ELSE 0 END) AS caught FROM eval_results WHERE error IS NULL AND created_at >= ? GROUP BY agent ORDER BY agent`).all(new Date(now.getTime() - 30 * 86_400_000).toISOString()) as Array<{ agent: string; passed: number; scored: number; bugs: number; caught: number }>;
+  const decisions = sqlite.prepare("SELECT id, kind, title, recommendation, confidence, created_at FROM decisions WHERE status = 'pending' ORDER BY created_at DESC LIMIT 10").all() as Array<{ id: string; kind: string; title: string; recommendation: string | null; confidence: number | null; created_at: string }>;
+  const since30 = new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const usedDays = (sqlite.prepare("SELECT count(DISTINCT day) AS n FROM app_usage WHERE day > ?").get(since30) as { n: number }).n;
+  const topAreas = sqlite.prepare("SELECT area, sum(views) AS views, sum(actions) AS actions FROM app_usage WHERE day > ? GROUP BY area ORDER BY sum(views) + 2 * sum(actions) DESC LIMIT 5").all(since30) as Array<{ area: string; views: number; actions: number }>;
   return {
     generatedAt: now.toISOString(),
+    decisions,
+    usage: { activeDays30: usedDays, topAreas },
     lastRun: last ? describeIteration(last) : null,
     live: pending ? { state: "waiting to deploy", since: pending.at ?? null, commit: pending.sha?.slice(0, 7) ?? null } : { state: "live" },
     shippedLast7Days: shipped,
@@ -97,6 +103,7 @@ export function digestText(mc = missionControl()): string {
   if (mc.nextUp.length) lines.push(`Next: ${mc.nextUp.map((n) => n.title.split(":")[0]).join(" → ")}`);
   for (const b of mc.blocked) lines.push(`Blocked: ${b.title} — ${b.reason.split("\n")[0].slice(0, 140)}`);
   lines.push("", `Today: ${mc.today.calls} LLM calls${mc.today.evalCalls ? ` (${mc.today.evalCalls} evals)` : ""} · $${mc.today.costUsd.toFixed(2)}${mc.llm.breaker !== "closed" ? ` · LLM paused until ${mc.llm.until}` : ""}`);
+  if (mc.decisions.length) lines.push(`Decisions waiting for you: ${mc.decisions.length} (${mc.decisions.slice(0, 2).map((d) => d.title).join("; ")})`);
   if (mc.evals.length) lines.push(`Agents (30d evals): ${mc.evals.map((e) => `${e.agent} ${e.passRate ?? "–"}%${e.bugs ? ` (caught ${e.caught}/${e.bugs})` : ""}`).join(" · ")}`);
   return lines.join("\n");
 }

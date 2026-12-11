@@ -11,6 +11,7 @@ import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
 import { childAppProxy, bootChildApp } from "../deploy/child-app.js";
 import { ownerGate, ownerRouter } from "./owner.js";
+import { usageTracker } from "../product/usage.js";
 
 const log = childLogger("server");
 const app = express();
@@ -25,6 +26,7 @@ if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
 // running; before the body parser so request bodies stream through untouched.
 // The app holds personal data: owner only (src/web/owner.ts).
 app.use("/app", ownerGate);
+app.use("/app", usageTracker);
 app.use("/app", childAppProxy);
 app.use("/auth", ownerRouter());
 // Your own data for the app's pages (owner only; never sent to an LLM).
@@ -37,6 +39,24 @@ app.get("/login", (_req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (!loginPath) return res.status(500).type("text").send("Sign-in page missing");
   res.type("html").send(readFileSync(loginPath, "utf-8"));
+});
+// One-tap decisions from Telegram: the signed link shows the brief; the buttons POST back.
+app.get("/decide/:id", async (req, res) => {
+  const D = await import("../product/decisions.js");
+  const d = D.getDecision(req.params.id);
+  if (!d || !D.validDecisionSig(d.id, req.query.sig)) return res.status(404).type("text").send("Not found");
+  res.setHeader("Cache-Control", "no-store");
+  res.type("html").send(D.decisionPage(d, String(req.query.sig)));
+});
+app.post("/decide/:id", express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+  const D = await import("../product/decisions.js");
+  const d = D.getDecision(req.params.id);
+  const sig = String(req.body?.sig ?? req.query.sig ?? "");
+  if (!d || !D.validDecisionSig(d.id, sig)) return res.status(404).type("text").send("Not found");
+  const action = req.body?.action === "approve" ? "approve" : "skip";
+  const r = await D.decide(d.id, action);
+  res.setHeader("Cache-Control", "no-store");
+  res.status(r.ok ? 200 : 500).type("html").send(D.decisionPage(r.decision ?? d, sig, r.message));
 });
 app.use(express.json());
 
@@ -172,6 +192,13 @@ async function boot() {
       log.info({ queued }, "Queued the design system and Today home screen ahead of other features");
       const { scheduleBackup } = await import("../db/persist.js");
       scheduleBackup(5_000, "after queueing product foundations");
+    }
+    const { queueYearPlanFeatures } = await import("../delivery/backlog.js");
+    const reranked = queueYearPlanFeatures();
+    if (reranked.length) {
+      log.info({ reranked }, "Re-ranked the roadmap for the year plan (money, offline, calendar, health, what's new)");
+      const { scheduleBackup } = await import("../db/persist.js");
+      scheduleBackup(5_000, "after re-ranking the roadmap");
     }
     if (r.featuresCreated || r.ideasLinked) {
       log.info(r, "Backlog restructured into features");
