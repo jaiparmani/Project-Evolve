@@ -139,6 +139,9 @@ Budget limits are enforced before each request; the saved policy (`PUT /api/budg
 - **Mission Control** (first dashboard tab, `GET /api/mission-control`): what shipped, whether it's live, today's LLM calls and cost ($0), what's building, next and blocked, and agent quality from evals.
 - **Digest**: `GET /api/digest` (text). Pushed to Telegram after each run when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` are set; `POST /telegram/brief` (Bearer admin token) returns `{text}` for telegram-router's combined morning brief; `POST /api/digest/send` sends it now.
 - **Evals**: golden cases for every judgement agent, run nightly within the free budget; scorecard at `GET /api/evals/scorecard`. See [docs/EVALS.md](docs/EVALS.md).
+- **Owner-only app**: `/app/*` needs a passkey (`/login`); the admin token adds the first one and works as a fallback.
+- **Product loop**: usage tracking, a weekly PM agent, an unused-feature analyst and eval-based model routing. Each proposes decision briefs that you approve or skip with one tap (Telegram link or Mission Control).
+- **Year plan status**: [docs/YEAR_PLAN.md](docs/YEAR_PLAN.md).
 
 ## Dashboard and API
 

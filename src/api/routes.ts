@@ -383,7 +383,7 @@ apiRouter.put("/scheduler", (req, res) => {
 
 // ---------- Product loop: usage, decisions, monthly report ----------
 
-apiRouter.get("/usage", async (req, res) => {
+apiRouter.get("/app-usage", async (req, res) => {
   const { usageSummary, activeDays } = await import("../product/usage.js");
   const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
   res.json({ days, activeDays: activeDays(days), areas: usageSummary(days) });
