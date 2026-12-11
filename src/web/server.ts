@@ -10,9 +10,11 @@ import { resolve } from "path";
 import { readFileSync, existsSync } from "fs";
 import { sql } from "drizzle-orm";
 import { childAppProxy, bootChildApp } from "../deploy/child-app.js";
+import { ownerGate, ownerRouter } from "./owner.js";
 
 const log = childLogger("server");
 const app = express();
+app.set("trust proxy", 1); // Render terminates TLS in front of us
 
 // Gzip compression — biggest single perf win, shrinks 60KB HTML to ~10KB
 app.use(compression());
@@ -21,7 +23,21 @@ const corsOrigins = config.security.corsOrigins.split(",").map((o) => o.trim()).
 if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
 // The child app's own server handles /app/* (its pages and its /api/*) when it is
 // running; before the body parser so request bodies stream through untouched.
+// The app holds personal data: owner only (src/web/owner.ts).
+app.use("/app", ownerGate);
 app.use("/app", childAppProxy);
+app.use("/auth", ownerRouter());
+// Your own data for the app's pages (owner only; never sent to an LLM).
+app.get("/integrations/health/summary", ownerGate, async (_req, res) => {
+  try { const { healthSummary } = await import("../integrations/health.js"); res.setHeader("Cache-Control", "no-store"); res.json(await healthSummary()); }
+  catch (e) { res.status(502).json({ error: `apple-health: ${(e as Error).message}` }); }
+});
+const loginPath = [resolve(process.cwd(), "src/web/login.html"), resolve(__dirname, "login.html")].find((p) => existsSync(p));
+app.get("/login", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!loginPath) return res.status(500).type("text").send("Sign-in page missing");
+  res.type("html").send(readFileSync(loginPath, "utf-8"));
+});
 app.use(express.json());
 
 app.use((_req, res, next) => {

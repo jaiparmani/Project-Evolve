@@ -53,3 +53,8 @@ services:
         sync: false
       - key: TELEGRAM_CHAT_ID
         sync: false
+      # Your apple-health Worker: habits fill in from Health data (optional)
+      - key: APPLE_HEALTH_URL
+        sync: false
+      - key: APPLE_HEALTH_TOKEN
+        sync: false

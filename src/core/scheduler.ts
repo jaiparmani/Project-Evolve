@@ -150,7 +150,7 @@ async function onTimer() {
   } catch (e) {
     log.error({ error: (e as Error).message }, "Scheduled iteration crashed");
   } finally {
-    void import("../evals/nightly.js").then((m) => m.maybeRunNightlyEvals()).catch(() => undefined);
+    void import("./hourly.js").then((m) => m.runHourlyJobs()).catch(() => undefined);
     if (getSchedulerSettings().enabled) setNextRunAt(nextSlotStart(Date.now(), getSchedulerSettings().intervalMinutes));
     arm();
   }

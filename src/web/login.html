@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in</title>
+<style>
+  :root { --bg: #f7f7f5; --card: #fff; --text: #1b1b1b; --muted: #666; --accent: #2457d6; --accent-text: #fff; --line: #ddd; --error: #b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #111; --card: #1b1b1b; --text: #eee; --muted: #a0a0a0; --accent: #7aa2ff; --accent-text: #0b1020; --line: #333; --error: #ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, sans-serif; padding: 16px; }
+  main { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 28px 24px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  p { margin: 0 0 20px; color: var(--muted); }
+  button { width: 100%; min-height: 48px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-text); font: 600 1rem system-ui, sans-serif; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--line); margin-top: 10px; }
+  label { display: block; font-weight: 600; margin: 18px 0 6px; }
+  input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; }
+  details { margin-top: 20px; }
+  summary { cursor: pointer; color: var(--muted); min-height: 24px; }
+  #msg { min-height: 1.5em; margin: 16px 0 0; color: var(--error); }
+  #msg.ok { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Welcome back</h1>
+  <p>This app is private. Sign in with your passkey.</p>
+  <button id="passkey" type="button">Sign in with passkey</button>
+  <details id="setup">
+    <summary>Set up a passkey, or use the admin token</summary>
+    <form id="token-form">
+      <label for="token">Admin token</label>
+      <input id="token" name="token" type="password" autocomplete="current-password" required>
+      <button type="submit" id="register">Add a passkey on this device</button>
+      <button type="button" class="secondary" id="token-login">Sign in with the token only</button>
+    </form>
+  </details>
+  <p id="msg" role="status" aria-live="polite"></p>
+</main>
+<script>
+const next = new URLSearchParams(location.search).get("next") || "/app/";
+const go = () => { location.href = /^\/app(\/|$)/.test(next) && !next.startsWith("//") ? next : "/app/"; };
+const msg = (t, ok) => { const m = document.getElementById("msg"); m.textContent = t; m.className = ok ? "ok" : ""; };
+const b64 = { toBuf: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0)).buffer,
+  fromBuf: (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") };
+async function post(path, body) {
+  const r = await fetch("/auth/" + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Something went wrong");
+  return j;
+}
+const supported = () => !!(window.PublicKeyCredential && navigator.credentials);
+
+document.getElementById("passkey").addEventListener("click", async () => {
+  if (!supported()) return msg("This browser doesn't support passkeys. Use the admin token below.");
+  try {
+    msg("Waiting for your passkey…", true);
+    const o = await post("passkey/login/options");
+    const cred = await navigator.credentials.get({ publicKey: { ...o, challenge: b64.toBuf(o.challenge),
+      allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64.toBuf(c.id) })) } });
+    const r = cred.response;
+    await post("passkey/login/verify", { response: { id: cred.id, rawId: b64.fromBuf(cred.rawId), type: cred.type, clientExtensionResults: cred.getClientExtensionResults(),
+      response: { clientDataJSON: b64.fromBuf(r.clientDataJSON), authenticatorData: b64.fromBuf(r.authenticatorData), signature: b64.fromBuf(r.signature), userHandle: r.userHandle ? b64.fromBuf(r.userHandle) : undefined } } });
+    go();
+  } catch (e) {
+    if (/No passkey is set up/.test(e.message)) { document.getElementById("setup").open = true; return msg("No passkey yet. Enter the admin token to add one."); }
+    msg(e.name === "NotAllowedError" ? "Sign-in was cancelled." : e.message);
+  }
+});
+
+document.getElementById("token-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (!supported()) return msg("This browser doesn't support passkeys. Use “Sign in with the token only”.");
+  const token = document.getElementById("token").value;
+  try {
+    msg("Creating your passkey…", true);
+    const o = await post("passkey/register/options", { token });
+    const cred = await navigator.credentials.create({ publicKey: { ...o, challenge: b64.toBuf(o.challenge), user: { ...o.user, id: b64.toBuf(o.user.id) },
+      excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: b64.toBuf(c.id) })) } });
+    const r = cred.response;
+    await post("passkey/register/verify", { label: navigator.platform || "", response: { id: cred.id, rawId: b64.fromBuf(cred.rawId), type: cred.type,
+      clientExtensionResults: cred.getClientExtensionResults(),
+      response: { clientDataJSON: b64.fromBuf(r.clientDataJSON), attestationObject: b64.fromBuf(r.attestationObject), transports: r.getTransports ? r.getTransports() : [] } } });
+    go();
+  } catch (e) { msg(e.name === "NotAllowedError" ? "Passkey setup was cancelled." : e.message); }
+});
+
+document.getElementById("token-login").addEventListener("click", async () => {
+  try { await post("token", { token: document.getElementById("token").value }); go(); } catch (e) { msg(e.message); }
+});
+</script>
+</body>
+</html>

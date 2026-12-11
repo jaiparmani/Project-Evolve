@@ -16,6 +16,7 @@
     "eval": "tsx src/evals/cli.ts"
   },
   "dependencies": {
+    "@simplewebauthn/server": "13.3.3",
     "axe-core": "4.10.2",
     "better-sqlite3": "^11.10.0",
     "compression": "^1.8.2",

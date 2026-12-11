@@ -381,6 +381,28 @@ apiRouter.put("/scheduler", (req, res) => {
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
 
+// ---------- Integrations (your own data) ----------
+
+apiRouter.get("/integrations", async (_req, res) => {
+  const { healthConfigured, habitLinks, HEALTH_METRICS } = await import("../integrations/health.js");
+  res.json({
+    appleHealth: { configured: healthConfigured(), links: habitLinks(), metrics: HEALTH_METRICS },
+    financeMf: { configured: false, note: "finance-mf keeps its data encrypted in your browser (cloud mode) or behind a password session, so a server cannot read it. Open it directly." },
+  });
+});
+
+apiRouter.put("/integrations/health/links", async (req, res) => {
+  try { const { setHabitLinks } = await import("../integrations/health.js"); res.json({ links: setHabitLinks(req.body?.links) }); }
+  catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+apiRouter.post("/integrations/health/sync", async (_req, res) => {
+  const { healthConfigured, autofillHabits, clearHealthCache } = await import("../integrations/health.js");
+  if (!healthConfigured()) return res.status(400).json({ error: "Set APPLE_HEALTH_URL and APPLE_HEALTH_TOKEN on the server first." });
+  clearHealthCache();
+  try { res.json({ checkedIn: await autofillHabits() }); } catch (e) { res.status(502).json({ error: (e as Error).message }); }
+});
+
 /**
  * For an external cron (the Cloudflare Worker in cloudflare/scheduler-tick, a
  * GitHub Action, …) on hosts that sleep. Idempotent per slot: extra calls in
@@ -391,7 +413,7 @@ apiRouter.put("/scheduler", (req, res) => {
 apiRouter.post("/scheduler/tick", async (_req, res) => {
   const run = runIteration("external");
   // After the slot is decided: nightly evals start themselves when it is time and the budget allows.
-  void run.finally(() => import("../evals/nightly.js").then((m) => m.maybeRunNightlyEvals()).catch(() => undefined)).catch(() => undefined);
+  void run.finally(() => import("../core/hourly.js").then((m) => m.runHourlyJobs()).catch(() => undefined)).catch(() => undefined);
   const early = await Promise.race([
     run.then((outcome) => ({ outcome }), (e: Error) => ({ error: e.message })),
     new Promise<null>((r) => setTimeout(() => r(null), 3_000)),

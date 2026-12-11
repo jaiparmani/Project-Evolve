@@ -219,7 +219,7 @@ export function childAppProxy(req: Request, res: Response, next: NextFunction): 
     void waitForReady(25_000).then((ok) => (ok ? childAppProxy(req, res, next) : sendUnavailable(req, res)));
     return;
   }
-  const headers = { ...req.headers, host: `127.0.0.1:${port()}`, "x-forwarded-prefix": MOUNT, "x-forwarded-host": req.headers.host ?? "" };
+  const headers = { ...forwardableHeaders(req.headers), host: `127.0.0.1:${port()}`, "x-forwarded-prefix": MOUNT, "x-forwarded-host": req.headers.host ?? "" };
   const upstream = http.request({ host: "127.0.0.1", port: port(), method: req.method, path: req.url || "/", headers }, (up) => {
     res.writeHead(up.statusCode ?? 502, up.headers);
     up.pipe(res);
@@ -231,4 +231,20 @@ export function childAppProxy(req: Request, res: Response, next: NextFunction): 
     else res.destroy();
   });
   req.pipe(upstream);
+}
+
+/**
+ * The app runs code the agents wrote: it never sees the owner's credentials.
+ * The admin token (Authorization / x-admin-token) and the session cookie are
+ * removed; the app's own cookies pass through.
+ */
+export function forwardableHeaders(h: http.IncomingHttpHeaders): http.IncomingHttpHeaders {
+  const out: http.IncomingHttpHeaders = { ...h };
+  delete out.authorization;
+  delete out["x-admin-token"];
+  if (typeof out.cookie === "string") {
+    const kept = out.cookie.split(";").map((c) => c.trim()).filter((c) => c && !c.startsWith("evolve_owner="));
+    if (kept.length) out.cookie = kept.join("; "); else delete out.cookie;
+  }
+  return out;
 }
