@@ -9,6 +9,12 @@
 <body>
   <header role="navigation">
     <h1>Todo List</h1>
+    <!-- Navigation link to the Kanban board -->
+    <nav aria-label="Main navigation">
+      <ul>
+        <li><a href="../kanban/" aria-label="Kanban Board">Kanban Board</a></li>
+      </ul>
+    </nav>
   </header>
   <main>
     <section aria-labelledby="add-todo-section">
@@ -29,7 +35,7 @@
       <h2 id="todo-list-section" class="visually-hidden">Todo items</h2>
       <ul id="todo-list" role="list"></ul>
     </section>
-    <!-- Kanban board section -->
+    <!-- Kanban board section (still available on the Todo page for backward compatibility) -->
     <section id="kanban-section" aria-labelledby="kanban-heading">
       <h2 id="kanban-heading" class="visually-hidden">Kanban Board</h2>
       <form id="kanban-form" aria-label="Add kanban card" style="margin-bottom:1rem;">
