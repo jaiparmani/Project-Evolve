@@ -84,35 +84,39 @@ li.completed {
 
 #kanban-board > div {
   border: 1px solid #ccc;
-  border-radius: 8px;
   padding: 0.5rem;
   min-width: 200px;
-  flex: 1;
-  background: white;
+  max-width: 300px;
+  background: #fafafa;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
 }
 
 #kanban-board h3 {
-  margin-top: 0;
-  margin-bottom: 0.5rem;
+  margin: 0 0 0.5rem 0;
   font-size: 1rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  border-bottom: 2px solid #eee;
+  color: #333;
+  border-bottom: 2px solid #ddd;
   padding-bottom: 0.25rem;
 }
 
 #kanban-board ul {
-  min-height: 100px;
+  list-style: none;
   padding: 0;
   margin: 0;
+  flex: 1;
+  min-height: 100px;
 }
 
 #kanban-board li {
   background: white;
   border: 1px solid #999;
   border-radius: 4px;
+  padding: 0.5rem;
   margin: 4px 0;
-  padding: 0.5rem 0.75rem;
   font-size: 0.9rem;
   cursor: grab;
 }
@@ -121,10 +125,7 @@ li.completed {
   cursor: grabbing;
 }
 
-#kanban-section {
-  margin-top: 2rem;
-  padding: 1rem;
-  background: white;
-  border-radius: 8px;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+#kanban-section form {
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
 }
