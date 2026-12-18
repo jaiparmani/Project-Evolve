@@ -16,7 +16,7 @@ async function renderTodos() {
   listEl.innerHTML = "";
   try {
     const todos = await loadTodos();
-    todos.forEach((todo) => {
+    todos.forEach(todo => {
       const li = document.createElement("li");
       li.setAttribute("role", "listitem");
       if (todo.completed) li.classList.add("completed");
@@ -25,7 +25,7 @@ async function renderTodos() {
       span.textContent = todo.text;
       span.tabIndex = 0;
       span.addEventListener("click", () => toggleTodo(todo.id));
-      span.addEventListener("keypress", (e) => {
+      span.addEventListener("keypress", e => {
         if (e.key === "Enter" || e.key === " ") toggleTodo(todo.id);
       });
 
@@ -90,7 +90,7 @@ async function renderKanban() {
   boardContainer.innerHTML = "";
   try {
     const board = await loadBoard();
-    board.columns.forEach((col) => {
+    board.columns.forEach(col => {
       const colDiv = document.createElement("div");
       colDiv.style.border = "1px solid #ccc";
       colDiv.style.padding = "0.5rem";
@@ -104,7 +104,7 @@ async function renderKanban() {
       list.style.listStyle = "none";
       list.style.padding = "0";
 
-      col.cards.forEach((card) => {
+      col.cards.forEach(card => {
         const li = document.createElement("li");
         li.textContent = card.text;
         li.style.border = "1px solid #999";
@@ -135,7 +135,7 @@ async function addKanbanCard(text) {
 /** Form handling */
 const todoForm = document.getElementById("todo-form");
 if (todoForm) {
-  todoForm.addEventListener("submit", async (e) => {
+  todoForm.addEventListener("submit", async e => {
     e.preventDefault();
     const input = document.getElementById("todo-input");
     const text = input.value.trim();
@@ -148,7 +148,7 @@ if (todoForm) {
 
 const kanbanForm = document.getElementById("kanban-form");
 if (kanbanForm) {
-  kanbanForm.addEventListener("submit", async (e) => {
+  kanbanForm.addEventListener("submit", async e => {
     e.preventDefault();
     const input = document.getElementById("kanban-input");
     const text = input.value.trim();
