@@ -86,7 +86,7 @@
       el.textContent = "checking...";
       el.style.color = "#888";
       try {
-        const res = await fetch("health");
+        const res = await fetch("/health");
         const data = await res.json();
         el.textContent = data.status === "ok" ? "Online ✓" : "Error";
         el.style.color = data.status === "ok" ? "#5ee0c8" : "#ff6b6b";
@@ -103,7 +103,7 @@
     <p id="visitor-count" style="color:#666;font-size:12px"></p>
   </div>
   <script>
-    fetch("api/visitors").then(r=>r.json()).then(d => {
+    fetch("/api/visitors").then(r=>r.json()).then(d => {
       document.getElementById("greeting-text").textContent = d.greeting + "!";
       document.getElementById("visitor-count").textContent = "Visitor #" + d.count;
     }).catch(() => {});
@@ -129,7 +129,7 @@
   <script>function showToast(msg,type,ms){ms=ms||3000;const c=document.getElementById("toast-container");if(!c)return;const colors={success:"#5ee0c8",info:"#60a5fa",warn:"#fbbf24",error:"#f87171"};const t=document.createElement("div");t.textContent=msg;t.style.cssText="padding:10px 18px;background:#1e293b;color:"+(colors[type]||"#e2e8f0")+";border:1px solid "+(colors[type]||"rgba(96,165,250,0.3)")+";border-radius:8px;font-size:14px;opacity:0;transition:opacity 0.3s;cursor:pointer";t.onclick=()=>t.remove();c.appendChild(t);requestAnimationFrame(()=>t.style.opacity="1");setTimeout(()=>{t.style.opacity="0";setTimeout(()=>t.remove(),300)},ms)}showToast("Welcome! This app evolves itself.","info");</script>
 
   <div id="uptime-display" style="margin-top:16px;text-align:center;font-size:13px;color:#666"><span>Uptime: </span><span id="uptime-value">loading...</span></div>
-  <script>async function fetchUptime(){try{const r=await fetch("health");const d=await r.json();const el=document.getElementById("uptime-value");if(el&&d.uptime){const s=Math.floor(d.uptime);const h=Math.floor(s/3600);const m=Math.floor((s%3600)/60);el.textContent=h>0?h+"h "+m+"m":m+"m "+s%60+"s"}}catch{const el=document.getElementById("uptime-value");if(el)el.textContent="offline"}}fetchUptime();setInterval(fetchUptime,60000);</script>
+  <script>async function fetchUptime(){try{const r=await fetch("/health");const d=await r.json();const el=document.getElementById("uptime-value");if(el&&d.uptime){const s=Math.floor(d.uptime);const h=Math.floor(s/3600);const m=Math.floor((s%3600)/60);el.textContent=h>0?h+"h "+m+"m":m+"m "+s%60+"s"}}catch{const el=document.getElementById("uptime-value");if(el)el.textContent="offline"}}fetchUptime();setInterval(fetchUptime,60000);</script>
 
   <canvas id="particle-canvas" style="position:fixed;inset:0;z-index:-1;pointer-events:none"></canvas>
   <script>(function(){const c=document.getElementById("particle-canvas"),x=c.getContext("2d");let w,h,ps=[];function resize(){w=c.width=innerWidth;h=c.height=innerHeight}resize();addEventListener("resize",resize);for(let i=0;i<50;i++)ps.push({x:Math.random()*w,y:Math.random()*h,r:Math.random()*2+0.5,dx:(Math.random()-0.5)*0.3,dy:(Math.random()-0.5)*0.3,o:Math.random()*0.3+0.1});function draw(){x.clearRect(0,0,w,h);ps.forEach(p=>{p.x+=p.dx;p.y+=p.dy;if(p.x<0)p.x=w;if(p.x>w)p.x=0;if(p.y<0)p.y=h;if(p.y>h)p.y=0;x.beginPath();x.arc(p.x,p.y,p.r,0,Math.PI*2);x.fillStyle="rgba(96,165,250,"+p.o+")";x.fill()});requestAnimationFrame(draw)}draw()})();</script>
@@ -338,10 +338,7 @@
   </div>
   <script>(function(){function hexToRgb(h){const r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16);return[r,g,b]}function rgbToHsl(r,g,b){r/=255;g/=255;b/=255;const max=Math.max(r,g,b),min=Math.min(r,g,b);let h,s,l=(max+min)/2;if(max===min){h=s=0}else{const d=max-min;s=l>0.5?d/(2-max-min):d/(max+min);switch(max){case r:h=((g-b)/d+(g<b?6:0))/6;break;case g:h=((b-r)/d+2)/6;break;default:h=((r-g)/d+4)/6}}return[Math.round(h*360),Math.round(s*100),Math.round(l*100)]}function hslToHex(h,s,l){s/=100;l/=100;const a=s*Math.min(l,1-l);const f=n=>{const k=(n+h/30)%12;const color=l-a*Math.max(Math.min(k-3,9-k,1),-1);return Math.round(255*color).toString(16).padStart(2,"0")};return"#"+f(0)+f(8)+f(4)}window.ctUpdate=function(hex){if(!/^#[0-9a-f]{6}$/i.test(hex))return;document.getElementById("ct-picker").value=hex;document.getElementById("ct-hex").value=hex;const[r,g,b]=hexToRgb(hex);const[h,s,l]=rgbToHsl(r,g,b);document.getElementById("ct-rgb").textContent="rgb("+r+","+g+","+b+")";document.getElementById("ct-hsl").textContent="hsl("+h+","+s+"%,"+l+"%)"};window.ctGenPalette=function(type){const hex=document.getElementById("ct-picker").value;const[r,g,b]=hexToRgb(hex);const[h,s,l]=rgbToHsl(r,g,b);let colors=[];if(type==="complement")colors=[hex,hslToHex((h+180)%360,s,l),hslToHex((h+120)%360,s,l),hslToHex((h+240)%360,s,l),hslToHex((h+60)%360,s,l)];else if(type==="analogous")colors=[hslToHex((h-30+360)%360,s,l),hslToHex((h-15+360)%360,s,l),hex,hslToHex((h+15)%360,s,l),hslToHex((h+30)%360,s,l)];else colors=[hslToHex(h,s,Math.max(l-30,5)),hslToHex(h,s,Math.max(l-15,5)),hex,hslToHex(h,s,Math.min(l+15,95)),hslToHex(h,s,Math.min(l+30,95))];document.getElementById("ct-palette").innerHTML=colors.map(c=>'<div onclick="ctUpdate(\''+c+"\');navigator.clipboard.writeText('"+c+"')" style="flex:1;height:40px;border-radius:6px;background:"+c+";cursor:pointer" title=""+c+'"></div>').join("")};ctGenPalette("shades")})();</script>
 >>>>>>> evolve/exp-tFl2SUCY
-<<<<<<< HEAD
 </main>
-=======
->>>>>>> evolve/exp-z9l_fk2I
 
   <div id="base64-tool" style="margin-top:24px;max-width:520px;width:100%;padding:20px 24px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px">
     <h2 style="font-size:16px;color:#22d3ee;margin-bottom:12px">🔄 Base64 Encode/Decode</h2>
@@ -350,16 +347,5 @@
     <pre id="b64-output" style="padding:12px;background:rgba(0,0,0,0.2);border-radius:8px;font-size:11px;color:#22d3ee;overflow-x:auto;max-height:120px;margin:0;white-space:pre-wrap;word-break:break-all"></pre>
   </div>
   <script>window.b64Encode=function(){try{document.getElementById("b64-output").textContent=btoa(unescape(encodeURIComponent(document.getElementById("b64-input").value)))}catch(e){document.getElementById("b64-output").textContent="Error: "+e.message}};window.b64Decode=function(){try{document.getElementById("b64-output").textContent=decodeURIComponent(escape(atob(document.getElementById("b64-input").value.trim())))}catch(e){document.getElementById("b64-output").textContent="Error: "+e.message}};</script>
-<<<<<<< HEAD
-=======
-
-  <div id="regex-tester" style="margin-top:24px;max-width:520px;width:100%;padding:20px 24px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px">
-    <h2 style="font-size:16px;color:#4ade80;margin-bottom:12px">/.*/ Regex Tester</h2>
-    <div style="display:flex;gap:8px;margin-bottom:8px"><span style="color:#4ade80;font-size:16px">/</span><input id="rx-pattern" placeholder="pattern" style="width:100%;padding:10px 14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:#e0e0e0;font:13px/1.4 ui-monospace,monospace;outline:none;flex:1" oninput="rxTest()"><span style="color:#4ade80;font-size:16px">/</span><input id="rx-flags" value="g" style="width:100%;padding:10px 14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:#e0e0e0;font:13px/1.4 ui-monospace,monospace;outline:none;width:40px;text-align:center" oninput="rxTest()"></div>
-    <textarea id="rx-test" placeholder="Test string..." style="width:100%;padding:10px 14px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:#e0e0e0;font:13px/1.4 ui-monospace,monospace;outline:none;min-height:80px;resize:vertical;font-size:12px" oninput="rxTest()"></textarea>
-    <div id="rx-result" style="margin-top:8px;font-size:12px;color:#888"></div>
-  </div>
-  <script>window.rxTest=function(){const pat=document.getElementById("rx-pattern").value;const flags=document.getElementById("rx-flags").value;const test=document.getElementById("rx-test").value;const out=document.getElementById("rx-result");if(!pat){out.innerHTML="";return}try{const rx=new RegExp(pat,flags);const matches=[...test.matchAll(rx)];out.innerHTML='<span style="color:#4ade80">'+matches.length+' match'+(matches.length!==1?"es":"")+"</span>"+(matches.length?'<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">'+matches.map(m=>'<span style="padding:2px 8px;background:rgba(74,222,128,0.15);border-radius:4px;font-family:monospace;font-size:11px;color:#4ade80">'+m[0].replace(/</g,"&lt;")+"</span>").join("")+"</div>":"")}catch(e){out.innerHTML='<span style="color:#f87171">'+e.message+"</span>"}};</script>
->>>>>>> evolve/exp-z9l_fk2I
 </body>
 </html>
