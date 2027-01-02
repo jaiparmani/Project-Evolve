@@ -1,8 +1,8 @@
-// Kanban board client‑side logic
+// Kanban client‑side logic
 
 const API_KANBAN = "api/kanban";
 
-/** Load the board JSON from the server */
+/** Load the board from the server */
 async function loadBoard() {
   const res = await fetch(API_KANBAN);
   if (!res.ok) throw new Error("Failed to load kanban board");
@@ -17,19 +17,24 @@ async function renderKanban() {
     const board = await loadBoard();
     board.columns.forEach((col) => {
       const colDiv = document.createElement("div");
-      colDiv.className = "kanban-column";
+      colDiv.style.border = "1px solid #ccc";
+      colDiv.style.padding = "0.5rem";
+      colDiv.style.minWidth = "200px";
 
       const title = document.createElement("h3");
       title.textContent = col.title;
       colDiv.appendChild(title);
 
       const list = document.createElement("ul");
-      list.className = "kanban-list";
+      list.style.listStyle = "none";
+      list.style.padding = "0";
 
       col.cards.forEach((card) => {
         const li = document.createElement("li");
-        li.className = "kanban-card";
         li.textContent = card.text;
+        li.style.border = "1px solid #999";
+        li.style.margin = "4px 0";
+        li.style.padding = "2px 4px";
         list.appendChild(li);
       });
 
@@ -42,12 +47,12 @@ async function renderKanban() {
   }
 }
 
-/** Add a new card to the "To Do" column */
+/** Add a new card to the To Do column */
 async function addKanbanCard(text) {
   const res = await fetch(API_KANBAN, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text })
+    body: JSON.stringify({ text }),
   });
   if (!res.ok) throw new Error("Failed to add kanban card");
   await renderKanban();
