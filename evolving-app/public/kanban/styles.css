@@ -15,16 +15,19 @@ header {
 nav ul {
   display: flex;
   gap: 1rem;
+  justify-content: center;
   list-style: none;
   padding: 0;
-  margin: 0;
-  justify-content: center;
+  margin: 0.5rem 0;
 }
 
 nav a {
   color: white;
   text-decoration: none;
-  font-weight: bold;
+}
+
+nav a[aria-current="page"] {
+  text-decoration: underline;
 }
 
 main {
@@ -57,23 +60,26 @@ button:hover {
   background-color: #45a049;
 }
 
-.kanban-column {
-  border: 1px solid #ccc;
-  padding: 0.5rem;
-  min-width: 200px;
-  background-color: #eaeaea;
-}
-
-.kanban-list {
+ul {
   list-style: none;
   padding: 0;
-  margin: 0;
 }
 
-.kanban-card {
+li {
   background: white;
-  border: 1px solid #999;
-  margin: 4px 0;
-  padding: 2px 4px;
-  border-radius: 2px;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  border-radius: 4px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
