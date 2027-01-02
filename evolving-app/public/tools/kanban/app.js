@@ -1,21 +1,21 @@
-// Kanban client‑side logic using the server API
+// Kanban client‑side logic
 
 const API_KANBAN = "api/kanban";
 
-/** Fetch the board from the server */
+/** Load the board from the server */
 async function loadBoard() {
   const res = await fetch(API_KANBAN);
   if (!res.ok) throw new Error("Failed to load kanban board");
   return await res.json();
 }
 
-/** Render the kanban board */
+/** Render the board into the DOM */
 async function renderKanban() {
   const boardContainer = document.getElementById("kanban-board");
   boardContainer.innerHTML = "";
   try {
     const board = await loadBoard();
-    board.columns.forEach(col => {
+    board.columns.forEach((col) => {
       const colDiv = document.createElement("div");
       colDiv.style.border = "1px solid #ccc";
       colDiv.style.padding = "0.5rem";
@@ -29,7 +29,7 @@ async function renderKanban() {
       list.style.listStyle = "none";
       list.style.padding = "0";
 
-      col.cards.forEach(card => {
+      col.cards.forEach((card) => {
         const li = document.createElement("li");
         li.textContent = card.text;
         li.style.border = "1px solid #999";
@@ -52,7 +52,7 @@ async function addKanbanCard(text) {
   const res = await fetch(API_KANBAN, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text })
+    body: JSON.stringify({ text }),
   });
   if (!res.ok) throw new Error("Failed to add kanban card");
   await renderKanban();
@@ -61,7 +61,7 @@ async function addKanbanCard(text) {
 /** Form handling */
 const kanbanForm = document.getElementById("kanban-form");
 if (kanbanForm) {
-  kanbanForm.addEventListener("submit", async e => {
+  kanbanForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const input = document.getElementById("kanban-input");
     const text = input.value.trim();
